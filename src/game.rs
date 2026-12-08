@@ -9,10 +9,23 @@ pub const COLS: i32 = 20;
 pub const ROWS: i32 = 20;
 /// Size of one cell, in canvas pixels.
 pub const CELL_PX: i32 = 24;
-/// Milliseconds between game ticks.
-pub const TICK_MS: u64 = 140;
+/// Slowest slider setting.
+pub const MIN_SPEED: u32 = 1;
+/// Fastest slider setting.
+pub const MAX_SPEED: u32 = 10;
+/// Speed the game starts at.
+pub const DEFAULT_SPEED: u32 = 5;
+/// How often the game clock checks whether a step is due.
+pub const FRAME_MS: u64 = 20;
 /// Points awarded for each food eaten.
 pub const SCORE_PER_FOOD: u32 = 10;
+
+/// Milliseconds per step at `speed` (1 = slowest, 10 = fastest).
+pub fn tick_ms(speed: u32) -> u64 {
+    let speed = u64::from(speed.clamp(MIN_SPEED, MAX_SPEED));
+    // 240 ms at speed 1 down to 60 ms at speed 10.
+    260 - speed * 20
+}
 
 /// A direction of travel, or a requested turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +442,15 @@ mod tests {
         g.step();
         assert_eq!(g.status, Status::GameOver);
         assert!(g.is_won());
+    }
+
+    #[test]
+    fn speed_maps_to_monotonic_tick_times() {
+        assert!(tick_ms(MIN_SPEED) > tick_ms(DEFAULT_SPEED));
+        assert!(tick_ms(DEFAULT_SPEED) > tick_ms(MAX_SPEED));
+        assert_eq!(tick_ms(0), tick_ms(MIN_SPEED));
+        assert_eq!(tick_ms(99), tick_ms(MAX_SPEED));
+        assert_eq!(tick_ms(MAX_SPEED), 60);
     }
 
     #[test]

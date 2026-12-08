@@ -1,15 +1,20 @@
 //! The Leptos app shell: layout, signals, game clock and input.
 
+use std::cell::Cell;
 use std::mem::forget;
+use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::ev;
 use leptos::html::Canvas;
 use leptos::prelude::*;
-use web_sys::KeyboardEvent;
+use wasm_bindgen::JsCast;
+use web_sys::{HtmlInputElement, KeyboardEvent};
 
 use crate::draw;
-use crate::game::{Dir, Game, Status, CELL_PX, COLS, ROWS, TICK_MS};
+use crate::game::{
+    tick_ms, Dir, Game, Status, CELL_PX, COLS, DEFAULT_SPEED, FRAME_MS, MAX_SPEED, MIN_SPEED, ROWS,
+};
 
 const BEST_KEY: &str = "snakers.best";
 
@@ -36,11 +41,23 @@ pub fn App() -> impl IntoView {
         }
     });
 
-    // Game clock. It runs for the lifetime of the page; `step` itself is the
-    // no-op unless the round is playing.
+    // Game clock: checked every FRAME_MS, stepped only once enough time has
+    // elapsed for the current speed. A fixed interval plus an accumulator is
+    // what makes the slider possible at all: `set_interval` returns no handle
+    // here, so the timer cannot be torn down and recreated on a speed change.
+    let speed = RwSignal::new(DEFAULT_SPEED);
+    let last_step = Rc::new(Cell::new(js_sys::Date::now()));
     set_interval(
-        move || game.update(|g| g.step()),
-        Duration::from_millis(TICK_MS),
+        move || {
+            let now = js_sys::Date::now();
+            if now - last_step.get() >= tick_ms(speed.get_untracked()) as f64 {
+                // Reset to `now` rather than accumulating: a throttled
+                // background tab must not fast-forward the snake on return.
+                last_step.set(now);
+                game.update(|g| g.step());
+            }
+        },
+        Duration::from_millis(FRAME_MS),
     );
 
     // Keyboard controls; same lifetime reasoning for the listener handle.
@@ -104,6 +121,29 @@ pub fn App() -> impl IntoView {
                     })
                 }}
             </section>
+
+            <label class="speed">
+                "Speed"
+                <input
+                    type="range"
+                    min=MIN_SPEED.to_string()
+                    max=MAX_SPEED.to_string()
+                    step="1"
+                    value=DEFAULT_SPEED.to_string()
+                    on:input=move |ev| {
+                        let Some(input) = ev
+                            .target()
+                            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                        else {
+                            return;
+                        };
+                        if let Ok(value) = input.value().parse::<u32>() {
+                            speed.set(value.clamp(MIN_SPEED, MAX_SPEED));
+                        }
+                    }
+                />
+                <span class="speed-value">{move || speed.get()}</span>
+            </label>
 
             <div class="dpad" aria-label="Touch controls">
                 <button type="button" class="dpad-up" aria-label="Up" on:click=move |_| turn(Dir::Up)>

@@ -114,6 +114,28 @@ button:active {
   transform: translateY(1px);
 }
 
+.speed {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 480px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.speed input {
+  flex: 1;
+  accent-color: var(--green);
+}
+
+.speed-value {
+  min-width: 2ch;
+  color: var(--fg);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .dpad {
   display: grid;
   grid-template-columns: repeat(3, 3.25rem);
