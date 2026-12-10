@@ -42,11 +42,12 @@ jobs:
             | tar -xz -C "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # Deployed at the site root. For a project page
-      # (https://<user>.github.io/snakers/) build with
-      # --public-url "/${GITHUB_REPOSITORY#*/}/" instead.
+      # GitHub Pages serves project sites from /<repo>/, so every asset URL
+      # must carry the repository name as a prefix. (A user site or a custom
+      # domain at the root would use "/" instead.)
       - name: Build
-        run: trunk build --release --public-url /
+        run: |
+          trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/"
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5

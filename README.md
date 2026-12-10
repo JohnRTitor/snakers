@@ -19,8 +19,6 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
 - A `wasm-bindgen` CLI matching the `wasm-bindgen` crate in `Cargo.lock`
   (Trunk refuses to build on a mismatch)
 
-On this machine all three come from `../devenv.nix`.
-
 ## Run
 
 ```sh
@@ -39,12 +37,12 @@ rewrites `index.html`; for a subpath, build with `--public-url /subpath/`.
 
 ## Controls
 
-| Input              | Action                    |
-| ------------------ | ------------------------- |
-| Arrows / WASD      | Turn                      |
-| Space              | Start / pause / play again |
-| R                  | Restart                   |
-| D-pad buttons      | Turn (touch devices)      |
+| Input         | Action                     |
+| ------------- | -------------------------- |
+| Arrows / WASD | Turn                       |
+| Space         | Start / pause / play again |
+| R             | Restart                    |
+| D-pad buttons | Turn (touch devices)       |
 
 Turns are queued (up to two) so two quick presses work, and a 180° reversal is
 ignored. Eating food grows the snake and scores 10 points; hitting a wall or
