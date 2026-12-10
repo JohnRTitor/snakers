@@ -1,9 +1,10 @@
 //! Canvas painting: turn a [`Game`] snapshot into pixels.
 
-use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
-
-use crate::game::{Game, CELL_PX};
+use {
+    crate::game::{CELL_PX, Game},
+    wasm_bindgen::JsCast,
+    web_sys::{CanvasRenderingContext2d, HtmlCanvasElement},
+};
 
 const BACKGROUND: &str = "#0f172a";
 const GRID: &str = "#1e293b";

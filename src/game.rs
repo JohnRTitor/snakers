@@ -208,11 +208,13 @@ impl Game {
         self.snake.push_front(next);
         if eating {
             self.score += SCORE_PER_FOOD;
-            match random_free_cell(&mut self.rng, &self.snake, self.cols, self.rows) {
-                Some(food) => self.food = food,
-                // No free cell left: the board is full, which is a win.
-                None => self.status = Status::GameOver,
-            }
+            // No free cell left means the board is full, which is a win.
+            let Some(food) = random_free_cell(&mut self.rng, &self.snake, self.cols, self.rows)
+            else {
+                self.status = Status::GameOver;
+                return;
+            };
+            self.food = food;
         } else {
             self.snake.pop_back();
         }

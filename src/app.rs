@@ -1,19 +1,17 @@
 //! The Leptos app shell: layout, signals, game clock and input.
 
-use std::cell::Cell;
-use std::mem::forget;
-use std::rc::Rc;
-use std::time::Duration;
-
-use leptos::ev;
-use leptos::html::Canvas;
-use leptos::prelude::*;
-use wasm_bindgen::JsCast;
-use web_sys::{HtmlInputElement, KeyboardEvent};
-
-use crate::draw;
-use crate::game::{
-    tick_ms, Dir, Game, Status, CELL_PX, COLS, DEFAULT_SPEED, FRAME_MS, MAX_SPEED, MIN_SPEED, ROWS,
+use {
+    crate::{
+        draw,
+        game::{
+            CELL_PX, COLS, DEFAULT_SPEED, Dir, FRAME_MS, Game, MAX_SPEED, MIN_SPEED, ROWS, Status,
+            tick_ms,
+        },
+    },
+    leptos::{ev, html::Canvas, prelude::*},
+    std::{cell::Cell, mem::forget, rc::Rc, time::Duration},
+    wasm_bindgen::JsCast,
+    web_sys::{HtmlInputElement, KeyboardEvent},
 };
 
 const BEST_KEY: &str = "snakers.best";
@@ -137,9 +135,10 @@ pub fn App() -> impl IntoView {
                         else {
                             return;
                         };
-                        if let Ok(value) = input.value().parse::<u32>() {
-                            speed.set(value.clamp(MIN_SPEED, MAX_SPEED));
-                        }
+                        let Ok(value) = input.value().parse::<u32>() else {
+                            return;
+                        };
+                        speed.set(value.clamp(MIN_SPEED, MAX_SPEED));
                     }
                 />
                 <span class="speed-value">{move || speed.get()}</span>
@@ -174,7 +173,8 @@ fn load_best() -> u32 {
 }
 
 fn save_best(score: u32) {
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item(BEST_KEY, &score.to_string());
-    }
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+        return;
+    };
+    let _ = storage.set_item(BEST_KEY, &score.to_string());
 }
