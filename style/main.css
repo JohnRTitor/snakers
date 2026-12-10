@@ -4,7 +4,38 @@
   --fg: #e2e8f0;
   --muted: #94a3b8;
   --green: #22c55e;
+  --golden: #fbbf24;
   --border: #334155;
+}
+
+/* Page colours per theme; mirrors the canvas palettes in src/draw.rs. */
+:root[data-theme="ocean"] {
+  --bg: #082f3a;
+  --panel: #0e3a47;
+  --fg: #e0f2f7;
+  --muted: #8fb8c4;
+  --green: #2dd4bf;
+  --border: #155e6b;
+}
+
+:root[data-theme="forest"] {
+  --bg: #14210f;
+  --panel: #1e3315;
+  --fg: #e8f0dc;
+  --muted: #a3b18a;
+  --green: #84cc16;
+  --golden: #facc15;
+  --border: #365314;
+}
+
+:root[data-theme="sunset"] {
+  --bg: #2b1020;
+  --panel: #3d1629;
+  --fg: #ffe4e6;
+  --muted: #c48aa0;
+  --green: #f472b6;
+  --golden: #fde047;
+  --border: #5b2333;
 }
 
 * {
@@ -57,6 +88,11 @@ body {
   font-weight: 600;
 }
 
+.scores .combo {
+  color: var(--golden);
+  font-weight: 700;
+}
+
 .board {
   position: relative;
   width: 100%;
@@ -67,6 +103,8 @@ body {
   display: block;
   width: 100%;
   height: auto;
+  /* Swipes steer the snake instead of scrolling the page. */
+  touch-action: none;
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
@@ -81,7 +119,7 @@ body {
   justify-content: center;
   gap: 0.75rem;
   border-radius: 12px;
-  background: rgb(15 23 42 / 0.75);
+  background: color-mix(in srgb, var(--bg) 75%, transparent);
   text-align: center;
 }
 
@@ -94,6 +132,12 @@ body {
 .overlay-score {
   margin: 0;
   color: var(--muted);
+}
+
+.overlay-newbest {
+  margin: 0;
+  color: var(--golden);
+  font-weight: 700;
 }
 
 button {
@@ -112,6 +156,61 @@ button:hover {
 
 button:active {
   transform: translateY(1px);
+}
+
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  width: 100%;
+  max-width: 480px;
+}
+
+.mode-btn.active,
+.theme-btn.active {
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 600;
+}
+
+.leaderboard {
+  width: 100%;
+  max-width: 480px;
+  padding: 0.75rem 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.leaderboard h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.leaderboard ol {
+  margin: 0;
+  padding-left: 1.4rem;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.leaderboard .lb-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.themes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  width: 100%;
+  max-width: 480px;
 }
 
 .speed {
