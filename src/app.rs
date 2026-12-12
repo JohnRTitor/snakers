@@ -19,7 +19,7 @@ use {
     },
     leptos::{
         ev,
-        html::{Canvas, Div},
+        html::{Button, Canvas, Div},
         prelude::*,
     },
     std::{
@@ -91,8 +91,9 @@ const DPAD_BTN: &str = "min-h-0 rounded-[14px] p-0 text-[1.2rem] leading-none to
 
 /// Board box: square, sized by the viewport (`svh` keeps the canvas stable
 /// while the mobile address bar animates), capped on desktop, and taking the
-/// height in the landscape split view.
-const BOARD: &str = "relative aspect-square w-[min(100%,480px,max(240px,calc(100svh_-_23rem)))] handheld-landscape:w-[min(52vw,440px,max(200px,calc(100svh_-_6rem)))] motion-reduce:animate-none";
+/// height in the landscape split view. The 24rem reserve is the HUD, pad,
+/// buttons and hint in portrait.
+const BOARD: &str = "relative aspect-square w-[min(100%,480px,max(240px,calc(100svh_-_24rem)))] handheld-landscape:w-[min(52vw,440px,max(200px,calc(100svh_-_6rem)))] motion-reduce:animate-none";
 
 /// Side-panel card (leaderboard, achievements, stats).
 const PANEL: &str = "w-full max-w-[480px] rounded-xl border border-line bg-panel px-4 py-3";
@@ -199,11 +200,36 @@ pub fn App() -> impl IntoView {
         game.with(|g| status_announcement(g.status, g.is_won(), g.mode == Mode::Zen, g.score))
     });
     // Zen "Save score & finish" visibility: memoised so the button class
-    // only recomputes when the bool flips, not on every game tick.
-    let zen_save_visible =
-        Memo::new(move |_| game.with(|g| g.mode == Mode::Zen && g.status == Status::Playing));
+    // only recomputes when the bool flips, not on every game tick. Opening
+    // the menu pauses the round, so Paused counts as in progress here.
+    let zen_save_visible = Memo::new(move |_| {
+        game.with(|g| g.mode == Mode::Zen && matches!(g.status, Status::Playing | Status::Paused))
+    });
     let zen_save_on = btn("block");
     let zen_save_off = btn("hidden");
+
+    // Hamburger menu: a drawer holding the secondary panels and settings, so
+    // the play screen stays one board plus its controls. Opening it pauses a
+    // running round; Escape, the backdrop and the close button all close it
+    // and return focus to the toggle.
+    let menu_open = RwSignal::new(false);
+    let menu_button = NodeRef::<Button>::new();
+    let menu_close = NodeRef::<Button>::new();
+    let close_menu = move || {
+        menu_open.set(false);
+        if let Some(button) = menu_button.get() {
+            let _ = button.focus();
+        }
+    };
+    let toggle_menu = move || {
+        if menu_open.get_untracked() {
+            close_menu();
+        } else {
+            // Browsing settings mid-round must not cost the round.
+            game.update(Game::pause);
+            menu_open.set(true);
+        }
+    };
 
     // Repaint whenever the game state changes (or the theme does), sliding
     // the snake between ticks while playing; also kick the animation loop
@@ -247,6 +273,15 @@ pub fn App() -> impl IntoView {
     // Keep the page colours in step with the canvas theme.
     Effect::new(move |_| {
         apply_theme(theme.get());
+    });
+
+    // Move focus into the drawer when it opens (the close button is its
+    // first focusable element), so keyboard and screen-reader users land
+    // inside the dialog instead of behind the backdrop.
+    Effect::new(move |_| {
+        if menu_open.get() && let Some(button) = menu_close.get() {
+            let _ = button.focus();
+        }
     });
 
     // Game clock: checked every FRAME_MS, stepped only once enough time has
@@ -353,6 +388,12 @@ pub fn App() -> impl IntoView {
                 }
                 "r" | "R" => restart_round(daily, game, leaderboard),
                 "m" | "M" => toggle_muted(muted),
+                "Escape" => {
+                    if menu_open.get_untracked() {
+                        close_menu();
+                    }
+                    return;
+                }
                 _ => return,
             }
             ev.prevent_default();
@@ -441,7 +482,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         <main class="flex w-full max-w-[560px] flex-col items-center gap-[clamp(0.5rem,1.5vmin,1rem)] pt-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-top))] pr-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-right))] pb-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-bottom))] pl-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-left))] handheld-landscape:w-[min(100%,960px)] handheld-landscape:max-w-none handheld-landscape:gap-[0.35rem] handheld-landscape:pt-[max(0.35rem,env(safe-area-inset-top))] handheld-landscape:pb-[max(0.35rem,env(safe-area-inset-bottom))]">
-            <header class="flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <header class="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1">
                 <h1 class="m-0 text-base font-bold uppercase tracking-[0.08em] text-accent sm:text-lg md:text-xl lg:text-2xl handheld-landscape:text-base">"Snakers"</h1>
                 <div class="flex flex-wrap gap-x-[0.9rem] gap-y-[0.35rem] text-[0.8rem] text-muted tabular-nums sm:text-[0.9rem] md:text-base lg:text-lg">
                     <span class="font-semibold text-ink" aria-live="polite">"Score " {move || game.get().score}</span>
@@ -475,6 +516,17 @@ pub fn App() -> impl IntoView {
                         })
                     }}
                 </div>
+                <button
+                    node_ref=menu_button
+                    type="button"
+                    class={btn("min-h-11 min-w-11 px-3 py-0 text-lg leading-none")}
+                    aria-label="Game menu"
+                    aria-controls="menu-panel"
+                    aria-expanded=move || if menu_open.get() { "true" } else { "false" }
+                    on:click=move |_| toggle_menu()
+                >
+                    "☰"
+                </button>
             </header>
 
             <div class="flex w-full flex-col items-center gap-[clamp(0.5rem,1.5vmin,0.9rem)] handheld-landscape:flex-row handheld-landscape:items-center handheld-landscape:justify-center handheld-landscape:gap-[clamp(0.75rem,3vw,2rem)]">
@@ -734,239 +786,278 @@ pub fn App() -> impl IntoView {
                 </div>
             </div>
 
-            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Game mode">
-                {Mode::ALL
-                    .iter()
-                    .copied()
-                    .map(|m| {
-                        view! {
-                            <button
-                                type="button"
-                                class={btn(TOGGLE)}
-                                aria-pressed=move || if game.get().mode == m { "true" } else { "false" }
-                                on:click=move |_| apply_mode(daily, game, leaderboard, m)
-                            >
-                                {m.label()}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-                <button
-                    type="button"
-                    class={btn(TOGGLE)}
-                    aria-pressed=move || if daily.get().is_some() { "true" } else { "false" }
-                    on:click=move |_| activate_daily(daily, game, leaderboard)
-                >
-                    "Daily"
-                </button>
-                <button
-                    type="button"
-                    class=move || {
-                        if zen_save_visible.get() {
-                            zen_save_on.clone()
-                        } else {
-                            zen_save_off.clone()
-                        }
-                    }
-                    on:click=move |_| {
-                        save_zen_score(
-                            &recorder_view,
-                            &achievements_view,
-                            game,
-                            leaderboard,
-                            new_best,
-                            unlocked,
-                            latest_unlock,
-                            lifetime_stats,
-                        )
-                    }
-                >
-                    "Save score & finish"
-                </button>
-            </nav>
-
-            <section class={PANEL} aria-label="Top scores">
-                <h2 class={PANEL_TITLE}>
-                    {move || {
-                        match daily.get() {
-                            Some(date) => {
-                                format!("Daily · {date} · {}", game.get().mode.label())
+            // The drawer stays mounted and is toggled with classes: its
+            // content holds non-Send engine state (`Rc<RefCell<_>>`), which a
+            // reactive conditional closure could not capture.
+            <div
+                class=move || {
+                    if menu_open.get() { "fixed inset-0 z-10 bg-black/50" } else { "hidden" }
+                }
+                on:click=move |_| close_menu()
+            ></div>
+            <aside
+    id="menu-panel"
+    class=move || {
+        if menu_open.get() {
+            "menu-open animate-menu-in motion-reduce:animate-none fixed inset-y-0 right-0 z-20 flex w-[min(92vw,420px)] flex-col border-l border-line bg-page pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-3 shadow-[-12px_0_40px_rgb(0_0_0/0.45)]"
+        } else {
+            "hidden"
+        }
+    }
+    role="dialog"
+    aria-modal="true"
+    aria-label="Game menu"
+>
+                <header class="flex items-center justify-between gap-4 border-b border-line pb-2">
+                    <h2 class="m-0 text-base font-bold tracking-[0.08em] text-muted uppercase">
+                        "Menu"
+                    </h2>
+                    <button
+                        node_ref=menu_close
+                        type="button"
+                        class={btn("min-h-11 min-w-11 px-3 py-0")}
+                        aria-label="Close menu"
+                        on:click=move |_| close_menu()
+                    >
+                        "✕"
+                    </button>
+                </header>
+                <div class="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto overscroll-contain pt-3">
+                    <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Game mode">
+                        {Mode::ALL
+                            .iter()
+                            .copied()
+                            .map(|m| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class={btn(TOGGLE)}
+                                        aria-pressed=move || if game.get().mode == m { "true" } else { "false" }
+                                        on:click=move |_| apply_mode(daily, game, leaderboard, m)
+                                    >
+                                        {m.label()}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                        <button
+                            type="button"
+                            class={btn(TOGGLE)}
+                            aria-pressed=move || if daily.get().is_some() { "true" } else { "false" }
+                            on:click=move |_| activate_daily(daily, game, leaderboard)
+                        >
+                            "Daily"
+                        </button>
+                        <button
+                            type="button"
+                            class=move || {
+                                if zen_save_visible.get() {
+                                    zen_save_on.clone()
+                                } else {
+                                    zen_save_off.clone()
+                                }
                             }
-                            None => format!("Top scores · {}", game.get().mode.label()),
-                        }
-                    }}
-                </h2>
-                {move || {
-                    leaderboard.get().is_empty().then(|| {
-                        view! { <p class="m-0 text-[0.85rem] text-muted">"No scores yet — finish a round!"</p> }
-                    })
-                }}
-                {move || {
-                    let scores = leaderboard.get();
-                    (!scores.is_empty()).then(|| {
-                        view! {
-                            <ol class="m-0 list-decimal pl-[1.4rem] leading-[1.6] tabular-nums">
-                                {scores
-                                    .iter()
-                                    .copied()
-                                    .map(|s| view! { <li>{s}</li> })
-                                    .collect_view()}
-                            </ol>
-                        }
-                    })
-                }}
-            </section>
+                            on:click=move |_| {
+                                save_zen_score(
+                                    &recorder_view,
+                                    &achievements_view,
+                                    game,
+                                    leaderboard,
+                                    new_best,
+                                    unlocked,
+                                    latest_unlock,
+                                    lifetime_stats,
+                                )
+                            }
+                        >
+                            "Save score & finish"
+                        </button>
+                    </nav>
 
-            <section class={PANEL} aria-label="Achievements">
-                <h2 class={PANEL_TITLE}>
-                    {move || {
-                        format!("Achievements · {}/{}", unlocked.get().len(), Achievement::ALL.len())
-                    }}
-                </h2>
-                {move || {
-                    latest_unlock
-                        .get()
-                        .and_then(|id| Achievement::by_id(&id))
-                        .map(|a| view! { <p class="mt-0 mb-2 font-bold text-gold">{format!("Unlocked: {}", a.title)}</p> })
-                }}
-                <ul class="m-0 grid list-none gap-[0.35rem] p-0">
-                    {Achievement::ALL
-                        .iter()
-                        .copied()
-                        .map(|a| {
-                            view! {
-                                <li
-                                    class=move || {
-                                        if unlocked.get().contains(&a.id.to_string()) {
-                                            "flex items-baseline gap-2 text-[0.9rem]"
-                                        } else {
-                                            "flex items-baseline gap-2 text-[0.9rem] text-muted"
-                                        }
+                    <section class={PANEL} aria-label="Top scores">
+                        <h2 class={PANEL_TITLE}>
+                            {move || {
+                                match daily.get() {
+                                    Some(date) => {
+                                        format!("Daily · {date} · {}", game.get().mode.label())
                                     }
-                                >
-                                    <strong>{a.title}</strong>
-                                    <span class="text-[0.8rem] text-muted">{a.description}</span>
-                                    <span
-                                        class=move || {
-                                            if unlocked.get().contains(&a.id.to_string()) {
-                                                "ml-auto whitespace-nowrap text-[0.8rem] font-semibold text-accent"
-                                            } else {
-                                                "ml-auto whitespace-nowrap text-[0.8rem] text-muted"
+                                    None => format!("Top scores · {}", game.get().mode.label()),
+                                }
+                            }}
+                        </h2>
+                        {move || {
+                            leaderboard.get().is_empty().then(|| {
+                                view! { <p class="m-0 text-[0.85rem] text-muted">"No scores yet — finish a round!"</p> }
+                            })
+                        }}
+                        {move || {
+                            let scores = leaderboard.get();
+                            (!scores.is_empty()).then(|| {
+                                view! {
+                                    <ol class="m-0 list-decimal pl-[1.4rem] leading-[1.6] tabular-nums">
+                                        {scores
+                                            .iter()
+                                            .copied()
+                                            .map(|s| view! { <li>{s}</li> })
+                                            .collect_view()}
+                                    </ol>
+                                }
+                            })
+                        }}
+                    </section>
+
+                    <section class={PANEL} aria-label="Achievements">
+                        <h2 class={PANEL_TITLE}>
+                            {move || {
+                                format!("Achievements · {}/{}", unlocked.get().len(), Achievement::ALL.len())
+                            }}
+                        </h2>
+                        {move || {
+                            latest_unlock
+                                .get()
+                                .and_then(|id| Achievement::by_id(&id))
+                                .map(|a| view! { <p class="mt-0 mb-2 font-bold text-gold">{format!("Unlocked: {}", a.title)}</p> })
+                        }}
+                        <ul class="m-0 grid list-none gap-[0.35rem] p-0">
+                            {Achievement::ALL
+                                .iter()
+                                .copied()
+                                .map(|a| {
+                                    view! {
+                                        <li
+                                            class=move || {
+                                                if unlocked.get().contains(&a.id.to_string()) {
+                                                    "flex items-baseline gap-2 text-[0.9rem]"
+                                                } else {
+                                                    "flex items-baseline gap-2 text-[0.9rem] text-muted"
+                                                }
                                             }
+                                        >
+                                            <strong>{a.title}</strong>
+                                            <span class="text-[0.8rem] text-muted">{a.description}</span>
+                                            <span
+                                                class=move || {
+                                                    if unlocked.get().contains(&a.id.to_string()) {
+                                                        "ml-auto whitespace-nowrap text-[0.8rem] font-semibold text-accent"
+                                                    } else {
+                                                        "ml-auto whitespace-nowrap text-[0.8rem] text-muted"
+                                                    }
+                                                }
+                                            >
+                                                {move || {
+                                                    if unlocked.get().contains(&a.id.to_string()) {
+                                                        "✓ Unlocked"
+                                                    } else {
+                                                        "Locked"
+                                                    }
+                                                }}
+                                            </span>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    </section>
+
+                    <section class={PANEL} aria-label="Lifetime stats">
+                        <h2 class={PANEL_TITLE}>"Lifetime stats"</h2>
+                        {move || {
+                            let s = lifetime_stats.get();
+                            let win_rate = if s.finished == 0 {
+                                "—".to_string()
+                            } else {
+                                format!("{:.0}%", 100.0 * f64::from(s.wins) / f64::from(s.finished))
+                            };
+                            view! {
+                                <dl class="m-0 grid gap-[0.35rem] tabular-nums">
+                                    <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Rounds finished"</dt><dd class="ml-auto font-semibold">{s.finished}</dd></div>
+                                    <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Wins"</dt><dd class="ml-auto font-semibold">{format!("{} ({win_rate})", s.wins)}</dd></div>
+                                    <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Foods eaten"</dt><dd class="ml-auto font-semibold">{s.total_foods}</dd></div>
+                                    <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Golden eaten"</dt><dd class="ml-auto font-semibold">{s.total_golden}</dd></div>
+                                    <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Best multiplier"</dt><dd class="ml-auto font-semibold">{format!("×{}", s.best_multiplier)}</dd></div>
+                                </dl>
+                            }
+                        }}
+                    </section>
+
+                    <label class="flex w-full max-w-[480px] items-center gap-3 text-[0.85rem] text-muted">
+                        "Speed"
+                        <input
+                            type="range"
+                            class="min-h-11 flex-1 accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            min=MIN_SPEED.to_string()
+                            max=MAX_SPEED.to_string()
+                            step="1"
+                            value=initial_speed.to_string()
+                            on:input=move |ev| {
+                                let Some(input) = ev
+                                    .target()
+                                    .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                                else {
+                                    return;
+                                };
+                                let Ok(value) = input.value().parse::<u32>() else {
+                                    return;
+                                };
+                                let value = value.clamp(MIN_SPEED, MAX_SPEED);
+                                if value != game.get_untracked().base_speed {
+                                    save_speed(value);
+                                    game.update(|g| g.set_base_speed(value));
+                                }
+                            }
+                        />
+                        <span class="min-w-[2ch] text-right tabular-nums text-ink">{move || game.get().base_speed}</span>
+                    </label>
+
+                    <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Board size">
+                        {BOARD_SIZES
+                            .iter()
+                            .copied()
+                            .map(|size| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class={btn(TOGGLE)}
+                                        aria-pressed=move || if game.get().cols == size { "true" } else { "false" }
+                                        on:click=move |_| {
+                                            apply_board_size(daily, game, leaderboard, size)
                                         }
                                     >
-                                        {move || {
-                                            if unlocked.get().contains(&a.id.to_string()) {
-                                                "✓ Unlocked"
-                                            } else {
-                                                "Locked"
-                                            }
-                                        }}
-                                    </span>
-                                </li>
-                            }
-                        })
-                        .collect_view()}
-                </ul>
-            </section>
-
-            <section class={PANEL} aria-label="Lifetime stats">
-                <h2 class={PANEL_TITLE}>"Lifetime stats"</h2>
-                {move || {
-                    let s = lifetime_stats.get();
-                    let win_rate = if s.finished == 0 {
-                        "—".to_string()
-                    } else {
-                        format!("{:.0}%", 100.0 * f64::from(s.wins) / f64::from(s.finished))
-                    };
-                    view! {
-                        <dl class="m-0 grid gap-[0.35rem] tabular-nums">
-                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Rounds finished"</dt><dd class="ml-auto font-semibold">{s.finished}</dd></div>
-                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Wins"</dt><dd class="ml-auto font-semibold">{format!("{} ({win_rate})", s.wins)}</dd></div>
-                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Foods eaten"</dt><dd class="ml-auto font-semibold">{s.total_foods}</dd></div>
-                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Golden eaten"</dt><dd class="ml-auto font-semibold">{s.total_golden}</dd></div>
-                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Best multiplier"</dt><dd class="ml-auto font-semibold">{format!("×{}", s.best_multiplier)}</dd></div>
-                        </dl>
-                    }
-                }}
-            </section>
-
-            <label class="flex w-full max-w-[480px] items-center gap-3 text-[0.85rem] text-muted">
-                "Speed"
-                <input
-                    type="range"
-                    class="min-h-11 flex-1 accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                    min=MIN_SPEED.to_string()
-                    max=MAX_SPEED.to_string()
-                    step="1"
-                    value=initial_speed.to_string()
-                    on:input=move |ev| {
-                        let Some(input) = ev
-                            .target()
-                            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                        else {
-                            return;
-                        };
-                        let Ok(value) = input.value().parse::<u32>() else {
-                            return;
-                        };
-                        let value = value.clamp(MIN_SPEED, MAX_SPEED);
-                        if value != game.get_untracked().base_speed {
-                            save_speed(value);
-                            game.update(|g| g.set_base_speed(value));
-                        }
-                    }
-                />
-                <span class="min-w-[2ch] text-right tabular-nums text-ink">{move || game.get().base_speed}</span>
-            </label>
-
-            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Board size">
-                {BOARD_SIZES
-                    .iter()
-                    .copied()
-                    .map(|size| {
-                        view! {
-                            <button
-                                type="button"
-                                class={btn(TOGGLE)}
-                                aria-pressed=move || if game.get().cols == size { "true" } else { "false" }
-                                on:click=move |_| {
-                                    apply_board_size(daily, game, leaderboard, size)
+                                        {format!("{size}×{size}")}
+                                    </button>
                                 }
-                            >
-                                {format!("{size}×{size}")}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </nav>
+                            })
+                            .collect_view()}
+                    </nav>
 
-            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Theme and sound">
-                {Theme::ALL
-                    .iter()
-                    .copied()
-                    .map(|t| {
-                        view! {
-                            <button
-                                type="button"
-                                class={btn(TOGGLE)}
-                                aria-pressed=move || if theme.get() == t { "true" } else { "false" }
-                                on:click=move |_| select_theme(theme, t)
-                            >
-                                {t.label()}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-                <button
-                    type="button"
-                    class={btn("")}
-                    aria-pressed=move || if muted.get() { "true" } else { "false" }
-                    on:click=move |_| toggle_muted(muted)
-                >
-                    {move || if muted.get() { "Sound: off" } else { "Sound: on" }}
-                </button>
-            </nav>
+                    <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Theme and sound">
+                        {Theme::ALL
+                            .iter()
+                            .copied()
+                            .map(|t| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class={btn(TOGGLE)}
+                                        aria-pressed=move || if theme.get() == t { "true" } else { "false" }
+                                        on:click=move |_| select_theme(theme, t)
+                                    >
+                                        {t.label()}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                        <button
+                            type="button"
+                            class={btn("")}
+                            aria-pressed=move || if muted.get() { "true" } else { "false" }
+                            on:click=move |_| toggle_muted(muted)
+                        >
+                            {move || if muted.get() { "Sound: off" } else { "Sound: on" }}
+                        </button>
+                    </nav>
+                </div>
+            </aside>
 
             <p class="sr-only" role="status">
                 {move || status_text.get()}

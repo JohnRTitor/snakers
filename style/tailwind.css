@@ -38,6 +38,16 @@
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
 
   --animate-shake: snaker-shake 0.4s;
+  --animate-menu-in: menu-in 0.18s ease-out;
+
+  @keyframes menu-in {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
 
   @keyframes snaker-shake {
     0%,
@@ -62,3 +72,9 @@
 /* A phone (or small tablet) on its side. Scoped to coarse pointers so a
    short desktop window keeps the centred column. */
 @custom-variant handheld-landscape (@media (orientation: landscape) and (max-height: 820px) and (pointer: coarse));
+
+/* No background scrolling while the menu drawer is open (`.menu-open` is
+   toggled on the drawer). `:has` keeps this out of the Rust side. */
+body:has(.menu-open) {
+  overflow: hidden;
+}
