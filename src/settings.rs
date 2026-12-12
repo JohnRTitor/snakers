@@ -16,6 +16,9 @@ const SPEED_KEY: &str = "snakers.speed";
 const MODE_KEY: &str = "snakers.mode";
 const BOARD_KEY: &str = "snakers.board";
 const MUTE_KEY: &str = "snakers.muted";
+const PAD_KEY: &str = "snakers.pad";
+/// Pre-joystick show/hide boolean, read once for continuity.
+const LEGACY_DPAD_KEY: &str = "snakers.dpad";
 const THEME_KEY: &str = "snakers.theme";
 const STATS_KEY: &str = "snakers.stats";
 const UNLOCKED_KEY: &str = "snakers.achievements";
@@ -289,6 +292,25 @@ pub fn save_muted(muted: bool) -> bool {
     storage_set(MUTE_KEY, format_muted(muted))
 }
 
+/// Resolve the stored steering-aid choice, preferring the current key and
+/// falling back to the legacy show/hide boolean ("1" = D-pad, "0" = off).
+fn resolve_pad_mode(pad: Option<String>, legacy: Option<String>) -> Option<String> {
+    pad.or_else(|| {
+        legacy.map(|raw| if raw == "1" { "dpad" } else { "off" }.to_string())
+    })
+}
+
+/// The steering aid the player last chose ("dpad", "stick" or "off"), or
+/// `None` when they never chose (touch devices then default to the D-pad,
+/// see `app::App`).
+pub fn load_pad_mode() -> Option<String> {
+    resolve_pad_mode(storage_get(PAD_KEY), storage_get(LEGACY_DPAD_KEY))
+}
+
+pub fn save_pad_mode(mode: &str) -> bool {
+    storage_set(PAD_KEY, mode)
+}
+
 pub fn load_theme() -> Theme {
     storage_get(THEME_KEY)
         .map(|v| Theme::from_name(&v))
@@ -532,6 +554,27 @@ mod tests {
             assert_eq!(parse_speed(Some(raw)), DEFAULT_SPEED, "{raw:?}");
         }
         assert_eq!(parse_speed(None), DEFAULT_SPEED);
+    }
+
+    /// The current key wins; the legacy boolean is only a fallback so an
+    /// existing show/hide choice survives the joystick upgrade.
+    #[test]
+    fn pad_mode_prefers_the_current_key_and_migrates_the_legacy_boolean() {
+        assert_eq!(
+            resolve_pad_mode(Some("stick".into()), None),
+            Some("stick".into())
+        );
+        assert_eq!(
+            resolve_pad_mode(Some("off".into()), Some("1".into())),
+            Some("off".into())
+        );
+        assert_eq!(
+            resolve_pad_mode(None, Some("1".into())),
+            Some("dpad".into())
+        );
+        assert_eq!(resolve_pad_mode(None, Some("0".into())), Some("off".into()));
+        assert_eq!(resolve_pad_mode(None, None), None);
+        assert_eq!(PAD_KEY, "snakers.pad");
     }
 
     #[test]

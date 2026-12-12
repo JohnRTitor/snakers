@@ -453,20 +453,23 @@ impl Game {
         self.status = Status::Playing;
     }
 
-    /// Queue a turn. Reversing into yourself is ignored, and the check is
-    /// against the last *queued* direction so two fast presses cannot combine
-    /// into a 180° turn.
-    pub fn turn(&mut self, dir: Dir) {
+    /// Queue a turn, returning whether it was accepted. Reversing into
+    /// yourself is ignored, and the check is against the last *queued*
+    /// direction so two fast presses cannot combine into a 180° turn. The
+    /// return value lets input handlers skip reactive updates for no-ops.
+    pub fn turn(&mut self, dir: Dir) -> bool {
         if self.status == Status::GameOver {
-            return;
+            return false;
         }
         let reference = self.queue.back().copied().unwrap_or(self.dir);
         if dir == reference || dir == reference.opposite() {
-            return;
+            return false;
         }
         if self.queue.len() < 2 {
             self.queue.push_back(dir);
+            return true;
         }
+        false
     }
 
     /// Advance one tick, returning everything that happened. Does nothing
@@ -1046,6 +1049,114 @@ mod tests {
         assert_eq!(g.dir, Dir::Up);
         g.step();
         assert_eq!(g.dir, Dir::Left);
+    }
+
+    #[test]
+    fn every_direct_reversal_is_ignored() {
+        for (current, reverse) in [
+            (Dir::Up, Dir::Down),
+            (Dir::Down, Dir::Up),
+            (Dir::Left, Dir::Right),
+            (Dir::Right, Dir::Left),
+        ] {
+            let mut g = game();
+            g.status = Status::Playing;
+            g.dir = current;
+            g.turn(reverse);
+            g.step();
+            assert_eq!(g.dir, current, "{current:?} -> {reverse:?} must be ignored");
+        }
+    }
+
+    #[test]
+    fn queued_turns_cannot_fold_into_a_reversal() {
+        let mut g = game();
+        g.status = Status::Playing;
+        // Facing Right: Up queued, then Down reverses the *queued* Up and
+        // must be rejected (not folded into Right -> Up -> Down).
+        g.turn(Dir::Up);
+        g.turn(Dir::Down);
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
+    }
+
+    #[test]
+    fn a_third_rapid_input_is_dropped_at_the_queue_cap() {
+        let mut g = game();
+        g.status = Status::Playing;
+        g.turn(Dir::Up);
+        g.turn(Dir::Left);
+        g.turn(Dir::Down); // legal after Left, but the queue holds two
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
+        g.step();
+        assert_eq!(g.dir, Dir::Left);
+        g.step();
+        assert_eq!(g.dir, Dir::Left, "the third turn was dropped");
+    }
+
+    #[test]
+    fn restart_clears_queued_turns() {
+        let mut g = game();
+        g.status = Status::Playing;
+        g.turn(Dir::Up);
+        g.restart();
+        g.step();
+        assert_eq!(g.dir, Dir::Right);
+    }
+
+    #[test]
+    fn turns_do_not_queue_after_game_over() {
+        let mut g = game();
+        g.status = Status::GameOver;
+        assert!(!g.turn(Dir::Up));
+        assert!(!g.turn(Dir::Down));
+        // `dir` never changes from queuing alone, so check the queue itself.
+        assert!(g.queue.is_empty());
+        assert_eq!(g.dir, Dir::Right);
+    }
+
+    #[test]
+    fn repeated_same_direction_does_not_consume_the_queue() {
+        let mut g = game();
+        g.status = Status::Playing;
+        assert!(!g.turn(Dir::Right)); // same as current
+        assert!(g.turn(Dir::Up));
+        assert!(!g.turn(Dir::Up)); // same as queued
+        assert!(g.turn(Dir::Left)); // the slot was not wasted
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
+        g.step();
+        assert_eq!(g.dir, Dir::Left);
+    }
+
+    #[test]
+    fn a_rejected_reversal_does_not_consume_queue_capacity() {
+        let mut g = game();
+        g.status = Status::Playing;
+        assert!(g.turn(Dir::Up));
+        assert!(!g.turn(Dir::Down)); // reversal of the queued Up
+        assert!(g.turn(Dir::Left)); // must still fit
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
+        g.step();
+        assert_eq!(g.dir, Dir::Left);
+    }
+
+    #[test]
+    fn pause_neither_moves_nor_loses_the_queued_turn() {
+        let mut g = game();
+        g.status = Status::Playing;
+        g.primary_action(); // pause
+        let before = head(&g);
+        g.turn(Dir::Up);
+        assert_eq!(g.step(), Vec::new());
+        assert_eq!(head(&g), before);
+        g.primary_action(); // resume
+        g.step();
+        assert_eq!(g.dir, Dir::Up);
     }
 
     #[test]

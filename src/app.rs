@@ -11,25 +11,69 @@ use {
         settings::{
             BOARD_SIZES, ScoreRecorder, daily_mode_for_epoch_days, daily_seed_for,
             epoch_days_from_ymd, format_ymd, load_board_size, load_daily_leaderboard,
-            load_leaderboard, load_mode, load_muted, load_speed, load_stats, load_theme,
-            load_unlocked, migrate_legacy_best, save_board_size, save_daily_leaderboard,
-            save_leaderboard, save_mode, save_muted, save_speed, save_stats, save_theme,
-            save_unlocked, today_parts,
+            load_leaderboard, load_mode, load_muted, load_pad_mode, load_speed, load_stats,
+            load_theme, load_unlocked, migrate_legacy_best, save_board_size,
+            save_daily_leaderboard, save_leaderboard, save_mode, save_muted, save_pad_mode,
+            save_speed, save_stats, save_theme, save_unlocked, today_parts,
         },
     },
-    leptos::{ev, html::Canvas, prelude::*},
+    leptos::{
+        ev,
+        html::{Canvas, Div},
+        prelude::*,
+    },
     std::{
         cell::{Cell, RefCell},
-        mem::forget,
         rc::Rc,
         time::Duration,
     },
     wasm_bindgen::{JsCast, closure::Closure},
     web_sys::{
-        AudioContext, AudioContextState, HtmlInputElement, KeyboardEvent, OscillatorType,
+        AudioContext, AudioContextState, Element, HtmlInputElement, KeyboardEvent, OscillatorType,
         PointerEvent,
     },
 };
+
+/// Which on-screen steering aid is shown under the board.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PadMode {
+    #[default]
+    Off,
+    Dpad,
+    Stick,
+}
+
+impl PadMode {
+    /// Every choice, in selector order.
+    const ALL: [PadMode; 3] = [PadMode::Dpad, PadMode::Stick, PadMode::Off];
+
+    /// Stable name used for persistence.
+    fn as_str(self) -> &'static str {
+        match self {
+            PadMode::Off => "off",
+            PadMode::Dpad => "dpad",
+            PadMode::Stick => "stick",
+        }
+    }
+
+    /// Inverse of [`PadMode::as_str`]; unknown names fall back to Off.
+    fn from_name(name: &str) -> Self {
+        match name {
+            "dpad" => PadMode::Dpad,
+            "stick" => PadMode::Stick,
+            _ => PadMode::Off,
+        }
+    }
+
+    /// Short label for the selector.
+    fn label(self) -> &'static str {
+        match self {
+            PadMode::Off => "Off",
+            PadMode::Dpad => "D-pad",
+            PadMode::Stick => "Stick",
+        }
+    }
+}
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -65,6 +109,23 @@ pub fn App() -> impl IntoView {
     let latest_unlock = RwSignal::new(None::<String>);
     let shake = RwSignal::new(false);
     let canvas = NodeRef::<Canvas>::new();
+    // On-screen steering aid: the player's last explicit choice wins,
+    // otherwise the D-pad is offered only when the primary pointer is coarse
+    // (typically a touchscreen).
+    let coarse_pointer = {
+        let cache = RefCell::new(None::<web_sys::MediaQueryList>);
+        media_matches(&cache, "(pointer: coarse)")
+    };
+    let pad_mode = RwSignal::new(initial_pad_mode(load_pad_mode().as_deref(), coarse_pointer));
+    // Board gesture state: at most one tracked pointer. `SwipeTrack` decides
+    // when travel is intentional and re-anchors after each recognized
+    // direction, so one long drag can chain turns; each direction then goes
+    // through the same validated turn queue as the keyboard.
+    let swipe = Rc::new(RefCell::new(SwipeTrack::default()));
+    // Joystick gesture state plus the knob offset it renders. Signals (not
+    // `Rc<RefCell<_>>`) because reactive view closures must be `Send`.
+    let stick = RwSignal::new(Joystick::default());
+    let knob = RwSignal::new((0.0f64, 0.0f64));
 
     // Non-signal engine state, driven synchronously from the clock's step
     // dispatch below (each tick's StepEvents fan out to sound, recording
@@ -89,6 +150,13 @@ pub fn App() -> impl IntoView {
     // The clock ticks at the game's effective speed (slider + ramp, with
     // Chili/Slow-mo applied by `Game::effective_speed`), derived as a memo.
     let effective_speed = Memo::new(move |_| game.get().effective_speed());
+    // Screen-reader status line. A memo, not a plain closure: it only
+    // notifies the live region when the text actually changes, so a playing
+    // round is not re-announced on every tick. `with` avoids cloning the
+    // whole game snapshot just to read a few fields.
+    let status_text = Memo::new(move |_| {
+        game.with(|g| status_announcement(g.status, g.is_won(), g.mode == Mode::Zen, g.score))
+    });
 
     // Repaint whenever the game state changes (or the theme does), sliding
     // the snake between ticks while playing; also kick the animation loop
@@ -106,16 +174,13 @@ pub fn App() -> impl IntoView {
         let loop_running = running_effect.get();
         if let Some(canvas) = canvas.get() {
             if !(snapshot.status == Status::Playing && loop_running) {
-                let now = js_sys::Date::now();
-                let particles_guard = particles_repaint.borrow();
-                let interp = interpolation_for(&snapshot, timing_repaint.get(), now);
-                draw::draw(
+                paint_board(
                     &canvas,
                     &snapshot,
                     current_theme,
-                    &particles_guard,
-                    now,
-                    interp,
+                    &particles_repaint,
+                    &timing_repaint,
+                    js_sys::Date::now(),
                 );
             }
         }
@@ -138,10 +203,9 @@ pub fn App() -> impl IntoView {
     });
 
     // Game clock: checked every FRAME_MS, stepped only once enough time has
-    // elapsed for the current speed. A fixed interval plus a last-step
-    // timestamp is what makes the slider possible at all: `set_interval`
-    // returns no handle here, so the timer cannot be torn down and recreated
-    // on a speed change.
+    // elapsed for the current speed. The interval is deliberately never
+    // recreated on a speed change (the last-step timestamp gate handles
+    // that); its handle is kept only so it can be cleared on unmount.
     let ctx = TickCtx {
         audio: Rc::clone(&audio_ctx),
         motion_query: Rc::clone(&motion_query),
@@ -164,7 +228,7 @@ pub fn App() -> impl IntoView {
         shake,
         muted,
     };
-    set_interval(
+    let clock = set_interval_with_handle(
         move || {
             let now = js_sys::Date::now();
             let interval = tick_ms(ctx.effective_speed.get_untracked()) as f64;
@@ -192,9 +256,14 @@ pub fn App() -> impl IntoView {
         },
         Duration::from_millis(FRAME_MS),
     );
+    if let Ok(clock) = clock {
+        on_cleanup(move || clock.clear());
+    }
 
-    // Keyboard controls; same lifetime reasoning for the listener handle.
-    forget(window_event_listener(
+    // Keyboard controls. The listener is removed if the component is ever
+    // unmounted (the app is the root today, so it normally lives as long as
+    // the page).
+    let key_listener = window_event_listener(
         ev::keydown,
         move |ev: KeyboardEvent| {
             // Leave browser/OS shortcuts (reload, select-all, ...) alone.
@@ -202,6 +271,11 @@ pub fn App() -> impl IntoView {
                 return;
             }
             let key = ev.key();
+            // The focused control keeps its own keys (typing, slider
+            // arrows); everything else still steers the game.
+            if target_owns_key(ev.target(), &key) {
+                return;
+            }
             if let Ok(digit) = key.parse::<usize>() {
                 if (1..=Mode::ALL.len()).contains(&digit) {
                     apply_mode(daily, game, leaderboard, Mode::ALL[digit - 1]);
@@ -210,37 +284,113 @@ pub fn App() -> impl IntoView {
                 return;
             }
             match key.as_str() {
-                "ArrowUp" | "w" | "W" => game.update(|g| g.turn(Dir::Up)),
-                "ArrowDown" | "s" | "S" => game.update(|g| g.turn(Dir::Down)),
-                "ArrowLeft" | "a" | "A" => game.update(|g| g.turn(Dir::Left)),
-                "ArrowRight" | "d" | "D" => game.update(|g| g.turn(Dir::Right)),
-                " " => primary_action(daily, game, leaderboard),
+                "ArrowUp" | "w" | "W" => game.update(|g| {
+                    g.turn(Dir::Up);
+                }),
+                "ArrowDown" | "s" | "S" => game.update(|g| {
+                    g.turn(Dir::Down);
+                }),
+                "ArrowLeft" | "a" | "A" => game.update(|g| {
+                    g.turn(Dir::Left);
+                }),
+                "ArrowRight" | "d" | "D" => game.update(|g| {
+                    g.turn(Dir::Right);
+                }),
+                " " => {
+                    // A focused button already activates on Space; acting
+                    // here too would toggle the game twice (start, pause).
+                    if is_button_target(ev.target()) {
+                        return;
+                    }
+                    primary_action(daily, game, leaderboard)
+                }
                 "r" | "R" => restart_round(daily, game, leaderboard),
                 "m" | "M" => toggle_muted(muted),
                 _ => return,
             }
             ev.prevent_default();
         },
-    ));
+    );
+    on_cleanup(move || key_listener.remove());
 
     // Pause when the tab is hidden or the window loses focus, so a round is
-    // never lost unattended. Same leaked-listener lifetime as above.
-    forget(window_event_listener(ev::visibilitychange, move |_| {
+    // never lost unattended.
+    let hidden_listener = window_event_listener(ev::visibilitychange, move |_| {
         pause_if_hidden(game);
-    }));
-    forget(window_event_listener(ev::blur, move |_| {
+    });
+    on_cleanup(move || hidden_listener.remove());
+    let swipe_blur = Rc::clone(&swipe);
+    let blur_listener = window_event_listener(ev::blur, move |_| {
         game.update(Game::pause);
-    }));
+        // A drag interrupted by focus loss never delivers its pointerup, so
+        // drop the gestures rather than leaving them stuck.
+        swipe_blur.borrow_mut().cancel();
+        stick.update(Joystick::cancel);
+        knob.set((0.0, 0.0));
+    });
+    on_cleanup(move || blur_listener.remove());
+
+    // Repaint when the viewport changes (rotation, address bar collapsing,
+    // window resize): `draw` re-derives the backing store from the canvas's
+    // CSS size, which is exactly what changed. The game state is untouched,
+    // so a resize never restarts or resets the round.
+    let resize_particles = Rc::clone(&particles);
+    let resize_timing = Rc::clone(&step_timing);
+    let resize_running = Rc::clone(&particle_running);
+    let last_canvas_size = Rc::new(Cell::new((0, 0)));
+    let resize_size = Rc::clone(&last_canvas_size);
+    let resize_listener = window_event_listener(ev::resize, move |_| {
+        // While the animation loop runs it already repaints every frame at
+        // the new size. An unchanged canvas size means only the page height
+        // moved (the mobile address bar), so there is nothing to redraw.
+        if resize_running.get() {
+            return;
+        }
+        let Some(canvas) = canvas.get() else {
+            return;
+        };
+        let size = (canvas.client_width(), canvas.client_height());
+        if size == resize_size.get() {
+            return;
+        }
+        resize_size.set(size);
+        let snapshot = game.get_untracked();
+        paint_board(
+            &canvas,
+            &snapshot,
+            theme.get_untracked(),
+            &resize_particles,
+            &resize_timing,
+            js_sys::Date::now(),
+        );
+    });
+    on_cleanup(move || resize_listener.remove());
 
     let recorder_view = Rc::clone(&recorder);
     let achievements_view = Rc::clone(&achievements);
     let primary = move |_| primary_action(daily, game, leaderboard);
-    let turn = move |dir: Dir| game.update(|g| g.turn(dir));
+    let turn = move |dir: Dir| {
+        game.update(|g| {
+            g.turn(dir);
+        });
+    };
+    let restart = move |_| restart_round(daily, game, leaderboard);
+    let set_pad = move |mode: PadMode| {
+        if pad_mode.get_untracked() == mode {
+            return;
+        }
+        pad_mode.set(mode);
+        save_pad_mode(mode.as_str());
+    };
+    // The pad stays live while paused (a queued turn applies on resume,
+    // exactly like the keyboard) and is only dead once the round is over.
+    let pad_disabled = move || game.get().status == Status::GameOver;
+    let stick_base = NodeRef::<Div>::new();
 
-    // Swipe start point on the canvas, shared by the pointer handlers below.
-    let swipe_start = Rc::new(Cell::new(None::<(i32, i32)>));
-    let swipe_end = Rc::clone(&swipe_start);
-    let swipe_cancel = Rc::clone(&swipe_start);
+    let swipe_move = Rc::clone(&swipe);
+    let swipe_end = Rc::clone(&swipe);
+    let swipe_cancel = Rc::clone(&swipe);
+    let swipe_lost = Rc::clone(&swipe);
 
     view! {
         <main class="app">
@@ -280,63 +430,257 @@ pub fn App() -> impl IntoView {
                 </div>
             </header>
 
-            <section
-                class=move || if shake.get() { "board shake" } else { "board" }
-                on:animationend=move |_| shake.set(false)
-            >
-                <canvas
-                    node_ref=canvas
-                    width=move || (game.get().cols * CELL_PX).to_string()
-                    height=move || (game.get().rows * CELL_PX).to_string()
-                    aria-label="Snake board"
-                    on:pointerdown=move |ev: PointerEvent| {
-                        swipe_start.set(Some((ev.client_x(), ev.client_y())));
-                    }
-                    on:pointerup=move |ev: PointerEvent| {
-                        let Some(start) = swipe_end.take() else {
-                            return;
+            <div class="play">
+                <section
+                    class=move || if shake.get() { "board shake" } else { "board" }
+                    on:animationend=move |_| shake.set(false)
+                >
+                    // No reactive `width`/`height` attributes: they would
+                    // rewrite the canvas backing store on every game change
+                    // and fight `draw`, which derives it from the CSS size.
+                    <canvas
+                        node_ref=canvas
+                        role="img"
+                        aria-label="Snake board"
+                        on:pointerdown=move |ev: PointerEvent| {
+                            // Only the primary button/finger steers, and a
+                            // second finger during a gesture is ignored.
+                            if !ev.is_primary() || ev.button() != 0 {
+                                return;
+                            }
+                            let started = swipe
+                                .borrow_mut()
+                                .start(ev.pointer_id(), (ev.client_x(), ev.client_y()));
+                            // Capture so a swipe that ends off the board still
+                            // completes (and never leaks into page scrolling).
+                            if started && let Some(target) = canvas.get() {
+                                let _ = target.set_pointer_capture(ev.pointer_id());
+                            }
+                        }
+                        on:pointermove=move |ev: PointerEvent| {
+                            if ev.buttons() == 0 {
+                                // The button was released without us hearing
+                                // about it: drop the stale gesture.
+                                swipe_move.borrow_mut().cancel();
+                                return;
+                            }
+                            let dir = swipe_move
+                                .borrow_mut()
+                                .moved(ev.pointer_id(), (ev.client_x(), ev.client_y()));
+                            if let Some(dir) = dir {
+                                // Skip reactive updates for rejected turns:
+                                // every subscriber would clone the game.
+                                game.maybe_update(|g| g.turn(dir));
+                            }
+                        }
+                        on:pointerup=move |ev: PointerEvent| {
+                            let dir = swipe_end
+                                .borrow_mut()
+                                .end(ev.pointer_id(), (ev.client_x(), ev.client_y()));
+                            if let Some(dir) = dir {
+                                game.maybe_update(|g| g.turn(dir));
+                            }
+                        }
+                        on:pointercancel=move |_| swipe_cancel.borrow_mut().cancel()
+                        on:lostpointercapture=move |_| swipe_lost.borrow_mut().cancel()
+                    ></canvas>
+                    {move || {
+                        let snapshot = game.get();
+                        let (title, score, label) = match snapshot.status {
+                            Status::Playing => return None,
+                            Status::Ready => ("Ready?", None, "Start"),
+                            Status::Paused => ("Paused", None, "Resume"),
+                            Status::GameOver => (
+                                if snapshot.is_won() {
+                                    "You win!"
+                                } else if snapshot.mode == Mode::Zen {
+                                    "Saved"
+                                } else {
+                                    "Game over"
+                                },
+                                Some(snapshot.score),
+                                "Play again",
+                            ),
                         };
-                        let Some(dir) = swipe_dir(start, (ev.client_x(), ev.client_y())) else {
-                            return;
-                        };
-                        game.update(|g| g.turn(dir));
-                    }
-                    on:pointercancel=move |_| {
-                        swipe_cancel.set(None);
-                    }
-                ></canvas>
-                {move || {
-                    let snapshot = game.get();
-                    let (title, score, label) = match snapshot.status {
-                        Status::Playing => return None,
-                        Status::Ready => ("Ready?", None, "Start"),
-                        Status::Paused => ("Paused", None, "Resume"),
-                        Status::GameOver => (
-                            if snapshot.is_won() {
-                                "You win!"
-                            } else if snapshot.mode == Mode::Zen {
-                                "Saved"
-                            } else {
-                                "Game over"
-                            },
-                            Some(snapshot.score),
-                            "Play again",
-                        ),
-                    };
-                    Some(view! {
-                        <div class="overlay">
-                            <p class="overlay-title">{title}</p>
-                            {score.map(|s| view! { <p class="overlay-score">{format!("Score {s}")}</p> })}
+                        Some(view! {
+                            <div class="overlay">
+                                <p class="overlay-title">{title}</p>
+                                {score.map(|s| view! { <p class="overlay-score">{format!("Score {s}")}</p> })}
+                                {move || {
+                                    new_best.get().then(|| {
+                                        view! { <p class="overlay-newbest">"New best!"</p> }
+                                    })
+                                }}
+                                <button type="button" on:click=primary>{label}</button>
+                            </div>
+                        })
+                    }}
+                </section>
+
+                <div class="controls">
+                    {move || {
+                        (pad_mode.get() == PadMode::Dpad).then(|| view! {
+                            <div class="dpad" role="group" aria-label="Directional controls">
+                                <button
+                                    type="button"
+                                    class="dpad-up"
+                                    aria-label="Turn up"
+                                    disabled=pad_disabled
+                                    on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Up)
+                                    on:click=move |ev| pad_activate(ev.detail() == 0, turn, Dir::Up)
+                                >
+                                    "▲"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="dpad-left"
+                                    aria-label="Turn left"
+                                    disabled=pad_disabled
+                                    on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Left)
+                                    on:click=move |ev| pad_activate(ev.detail() == 0, turn, Dir::Left)
+                                >
+                                    "◀"
+                                </button>
+                                <span class="dpad-center" aria-hidden="true">"●"</span>
+                                <button
+                                    type="button"
+                                    class="dpad-right"
+                                    aria-label="Turn right"
+                                    disabled=pad_disabled
+                                    on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Right)
+                                    on:click=move |ev| pad_activate(ev.detail() == 0, turn, Dir::Right)
+                                >
+                                    "▶"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="dpad-down"
+                                    aria-label="Turn down"
+                                    disabled=pad_disabled
+                                    on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Down)
+                                    on:click=move |ev| pad_activate(ev.detail() == 0, turn, Dir::Down)
+                                >
+                                    "▼"
+                                </button>
+                            </div>
+                        })
+                    }}
+
+                    {move || {
+                        (pad_mode.get() == PadMode::Stick).then(|| view! {
+                            <div class="joystick" role="group" aria-label="Directional joystick">
+                                <div
+                                    class="joystick-base"
+                                    node_ref=stick_base
+                                    on:pointerdown=move |ev: PointerEvent| {
+                                        if !ev.is_primary() || ev.button() != 0 {
+                                            return;
+                                        }
+                                        let Some(base) = stick_base.get() else {
+                                            return;
+                                        };
+                                        let mut state = stick.get_untracked();
+                                        if !state.start(ev.pointer_id()) {
+                                            return;
+                                        }
+                                        stick.set(state);
+                                        let _ = base.set_pointer_capture(ev.pointer_id());
+                                        steer_stick(
+                                            stick,
+                                            knob,
+                                            game,
+                                            ev.pointer_id(),
+                                            &base,
+                                            (ev.client_x(), ev.client_y()),
+                                        );
+                                    }
+                                    on:pointermove=move |ev: PointerEvent| {
+                                        let Some(base) = stick_base.get() else {
+                                            return;
+                                        };
+                                        steer_stick(
+                                            stick,
+                                            knob,
+                                            game,
+                                            ev.pointer_id(),
+                                            &base,
+                                            (ev.client_x(), ev.client_y()),
+                                        );
+                                    }
+                                    on:pointerup=move |ev: PointerEvent| {
+                                        stick.update(|s| s.end(ev.pointer_id()));
+                                        knob.set((0.0, 0.0));
+                                    }
+                                    on:pointercancel=move |_| {
+                                        stick.update(Joystick::cancel);
+                                        knob.set((0.0, 0.0));
+                                    }
+                                    on:lostpointercapture=move |_| {
+                                        stick.update(Joystick::cancel);
+                                        knob.set((0.0, 0.0));
+                                    }
+                                >
+                                    <div
+                                        class="joystick-knob"
+                                        aria-hidden="true"
+                                        style=move || {
+                                            let (x, y) = knob.get();
+                                            format!("transform: translate({x}px, {y}px)")
+                                        }
+                                    ></div>
+                                </div>
+                            </div>
+                        })
+                    }}
+
+                    <div class="play-controls">
+                        <button
+                            type="button"
+                            class="play-btn"
+                            disabled=move || {
+                                !matches!(game.get().status, Status::Playing | Status::Paused)
+                            }
+                            on:click=primary
+                        >
                             {move || {
-                                new_best.get().then(|| {
-                                    view! { <p class="overlay-newbest">"New best!"</p> }
-                                })
+                                if game.get().status == Status::Paused { "Resume" } else { "Pause" }
                             }}
-                            <button type="button" on:click=primary>{label}</button>
+                        </button>
+                        <button type="button" class="play-btn" on:click=restart>
+                            "Restart"
+                        </button>
+                        <div class="pad-choice" role="group" aria-label="On-screen controls">
+                            {PadMode::ALL
+                                .iter()
+                                .copied()
+                                .map(|mode| {
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=move || {
+                                                if pad_mode.get() == mode { "play-btn active" } else { "play-btn" }
+                                            }
+                                            // A string, not a bool: bool attributes render as ""
+                                            // (boolean HTML semantics), which is not a valid
+                                            // aria-pressed token.
+                                            aria-pressed=move || {
+                                                if pad_mode.get() == mode { "true" } else { "false" }
+                                            }
+                                            on:click=move |_| set_pad(mode)
+                                        >
+                                            {mode.label()}
+                                        </button>
+                                    }
+                                })
+                                .collect_view()}
                         </div>
-                    })
-                }}
-            </section>
+                    </div>
+
+                    <p class="hint">
+                        "Arrows / WASD, swipe or pad to steer · Space start/pause/resume · R restart · 1–4 mode · M sound"
+                    </p>
+                </div>
+            </div>
 
             <nav class="modes" aria-label="Game mode">
                 {Mode::ALL
@@ -571,23 +915,8 @@ pub fn App() -> impl IntoView {
                 </button>
             </nav>
 
-            <div class="dpad" aria-label="Touch controls">
-                <button type="button" class="dpad-up" aria-label="Up" on:click=move |_| turn(Dir::Up)>
-                    "▲"
-                </button>
-                <button type="button" class="dpad-left" aria-label="Left" on:click=move |_| turn(Dir::Left)>
-                    "◀"
-                </button>
-                <button type="button" class="dpad-down" aria-label="Down" on:click=move |_| turn(Dir::Down)>
-                    "▼"
-                </button>
-                <button type="button" class="dpad-right" aria-label="Right" on:click=move |_| turn(Dir::Right)>
-                    "▶"
-                </button>
-            </div>
-
-            <p class="hint">
-                "Arrows / WASD or swipe to move · Space start/pause/resume · R to restart · 1–4 mode · M sound"
+            <p class="sr-only" role="status">
+                {move || status_text.get()}
             </p>
         </main>
     }
@@ -912,20 +1241,63 @@ fn interpolation_for<'a>(
     })
 }
 
-/// Whether the user prefers reduced motion (particles are skipped then;
-/// the death shake is disabled in CSS under the same preference). The
+/// Initial steering-aid choice: the player's last explicit choice wins,
+/// otherwise the D-pad is offered only where the primary pointer is coarse
+/// (typically a touchscreen), so mouse users keep the compact layout.
+fn initial_pad_mode(stored: Option<&str>, coarse_pointer: bool) -> PadMode {
+    stored.map_or_else(
+        || if coarse_pointer { PadMode::Dpad } else { PadMode::Off },
+        PadMode::from_name,
+    )
+}
+
+/// Screen-reader announcement for a game state. Mirrors the overlay's
+/// wording (including a manually saved Zen round) and names the score only
+/// where it is final, so a playing round announces nothing new per tick.
+fn status_announcement(status: Status, won: bool, zen: bool, score: u32) -> String {
+    match status {
+        Status::Ready => "Ready to play".to_string(),
+        Status::Playing => "Playing".to_string(),
+        Status::Paused => format!("Paused. Score {score}."),
+        Status::GameOver if won => format!("You win! Final score {score}."),
+        Status::GameOver if zen => format!("Round saved. Final score {score}."),
+        Status::GameOver => format!("Game over. Final score {score}."),
+    }
+}
+
+/// Whether the media query in `query` currently matches. The
 /// `MediaQueryList` is created once and cached in `cache` (reading its
-/// `matches` stays live), so this is not a fresh JS object per eat.
-fn reduced_motion(cache: &Rc<RefCell<Option<web_sys::MediaQueryList>>>) -> bool {
+/// `matches` stays live), so repeated checks are not fresh JS objects.
+/// Each cache belongs to a single query: `query` is only read on the first
+/// call, so a cache must not be shared between different queries.
+fn media_matches(cache: &RefCell<Option<web_sys::MediaQueryList>>, query: &str) -> bool {
     let mut slot = cache.borrow_mut();
     if slot.is_none() {
-        *slot = web_sys::window().and_then(|w| {
-            w.match_media("(prefers-reduced-motion: reduce)")
-                .ok()
-                .flatten()
-        });
+        *slot = web_sys::window().and_then(|w| w.match_media(query).ok().flatten());
     }
     slot.as_ref().is_some_and(|m| m.matches())
+}
+
+/// Whether the user prefers reduced motion (particles are skipped then;
+/// the death shake is disabled in CSS under the same preference).
+fn reduced_motion(cache: &Rc<RefCell<Option<web_sys::MediaQueryList>>>) -> bool {
+    media_matches(cache, "(prefers-reduced-motion: reduce)")
+}
+
+/// Repaint the board once at `now`: the shared paint path for state changes
+/// and viewport resizes. (The animation loop has its own variant, reading the
+/// game without subscribing.)
+fn paint_board(
+    canvas: &web_sys::HtmlCanvasElement,
+    snapshot: &Game,
+    theme: Theme,
+    particles: &Rc<RefCell<Vec<Particle>>>,
+    step_timing: &Rc<Cell<(f64, f64)>>,
+    now: f64,
+) {
+    let particles = particles.borrow();
+    let interp = interpolation_for(snapshot, step_timing.get(), now);
+    draw::draw(canvas, snapshot, theme, &particles, now, interp);
 }
 
 /// Finish a Zen round early, recording its score on the Zen leaderboard
@@ -1038,12 +1410,16 @@ fn ensure_animation_loop(
     }
 }
 
+/// Minimum swipe travel (CSS px) before a gesture turns the snake; shorter
+/// jitters (a shaky tap, an accidental drag) are ignored.
+const MIN_SWIPE_PX: i32 = 24;
+
 /// Direction of a swipe from `start` to `end` (client coordinates), or
-/// `None` below the 24px threshold. The dominant axis wins; ties go vertical.
+/// `None` below [`MIN_SWIPE_PX`]. The dominant axis wins; ties go vertical.
 fn swipe_dir(start: (i32, i32), end: (i32, i32)) -> Option<Dir> {
     let dx = end.0 - start.0;
     let dy = end.1 - start.1;
-    if dx.abs() < 24 && dy.abs() < 24 {
+    if dx.abs() < MIN_SWIPE_PX && dy.abs() < MIN_SWIPE_PX {
         return None;
     }
     Some(if dx.abs() > dy.abs() {
@@ -1053,6 +1429,234 @@ fn swipe_dir(start: (i32, i32), end: (i32, i32)) -> Option<Dir> {
     } else {
         Dir::Up
     })
+}
+
+/// One tracked pointer: which one, and the point its next swipe leg is
+/// measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Swipe {
+    pointer_id: i32,
+    anchor: (i32, i32),
+}
+
+/// The board's gesture state machine (pure, so it is host-testable): at most
+/// one pointer is tracked, and every leg with at least [`MIN_SWIPE_PX`] on one
+/// axis yields one direction and re-anchors (the final `end` leg yields its
+/// direction and stops tracking), so a single long drag can chain turns. It
+/// knows nothing about the snake; the game's turn queue rejects reversals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SwipeTrack {
+    active: Option<Swipe>,
+}
+
+impl SwipeTrack {
+    /// Track `pointer_id` from `at`; false when another pointer is already
+    /// tracked (a second finger must not hijack the gesture).
+    fn start(&mut self, pointer_id: i32, at: (i32, i32)) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        self.active = Some(Swipe {
+            pointer_id,
+            anchor: at,
+        });
+        true
+    }
+
+    /// Movement of the tracked pointer: the direction once the leg is long
+    /// enough, re-anchoring there. Short jitters and other pointers yield
+    /// `None` and leave the anchor alone.
+    fn moved(&mut self, pointer_id: i32, to: (i32, i32)) -> Option<Dir> {
+        let state = self.active?;
+        if state.pointer_id != pointer_id {
+            return None;
+        }
+        let dir = swipe_dir(state.anchor, to)?;
+        self.active = Some(Swipe {
+            pointer_id,
+            anchor: to,
+        });
+        Some(dir)
+    }
+
+    /// End of the tracked pointer: the final leg's direction (if any), then
+    /// stop tracking. Other pointers are ignored, so a stray second finger
+    /// cannot end the gesture.
+    fn end(&mut self, pointer_id: i32, to: (i32, i32)) -> Option<Dir> {
+        let state = self.active?;
+        if state.pointer_id != pointer_id {
+            return None;
+        }
+        self.active = None;
+        swipe_dir(state.anchor, to)
+    }
+
+    /// Drop the gesture (pointer cancelled, capture lost, or focus lost
+    /// mid-drag).
+    fn cancel(&mut self) {
+        self.active = None;
+    }
+}
+
+/// Dead zone as a fraction of the stick radius: a resting thumb (or a shaky
+/// tap near the centre) must not emit a direction.
+const JOYSTICK_DEAD_ZONE: f64 = 0.35;
+
+/// Direction of a stick offset from its centre, or `None` inside the dead
+/// zone. The dominant axis wins; ties go vertical (the same rule as swipes).
+fn stick_dir(dx: f64, dy: f64, radius: f64) -> Option<Dir> {
+    let dead = radius * JOYSTICK_DEAD_ZONE;
+    if dx.abs() < dead && dy.abs() < dead {
+        return None;
+    }
+    Some(if dx.abs() > dy.abs() {
+        if dx > 0.0 { Dir::Right } else { Dir::Left }
+    } else if dy > 0.0 {
+        Dir::Down
+    } else {
+        Dir::Up
+    })
+}
+
+/// One tracked joystick pointer and the direction it last emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stick {
+    pointer_id: i32,
+    last: Option<Dir>,
+}
+
+/// The joystick's gesture state machine (pure, so it is host-testable): at
+/// most one pointer is tracked, and a direction is emitted only when the
+/// stick enters a different one, so holding a direction does not repeat it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Joystick {
+    active: Option<Stick>,
+}
+
+impl Joystick {
+    /// Track `pointer_id`; false when another pointer is already tracked.
+    fn start(&mut self, pointer_id: i32) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        self.active = Some(Stick {
+            pointer_id,
+            last: None,
+        });
+        true
+    }
+
+    /// Feed an offset from the centre: the direction once it differs from
+    /// the last emitted one. Dead-zone offsets change nothing.
+    fn moved(&mut self, pointer_id: i32, dx: f64, dy: f64, radius: f64) -> Option<Dir> {
+        let mut stick = self.active?;
+        if stick.pointer_id != pointer_id {
+            return None;
+        }
+        let dir = stick_dir(dx, dy, radius)?;
+        if stick.last == Some(dir) {
+            return None;
+        }
+        stick.last = Some(dir);
+        self.active = Some(stick);
+        Some(dir)
+    }
+
+    /// Stop tracking `pointer_id` (other pointers are ignored).
+    fn end(&mut self, pointer_id: i32) {
+        if self.active.is_some_and(|s| s.pointer_id == pointer_id) {
+            self.active = None;
+        }
+    }
+
+    /// Drop the gesture (pointer cancelled, capture lost, or focus lost).
+    fn cancel(&mut self) {
+        self.active = None;
+    }
+}
+
+/// Feed one stick position to the gesture and the game: moves the knob (clamped
+/// inside the pad) and queues a turn when the direction changes. `base` is the
+/// joystick pad; `client` is the pointer position in client coordinates.
+fn steer_stick(
+    stick: RwSignal<Joystick>,
+    knob: RwSignal<(f64, f64)>,
+    game: RwSignal<Game>,
+    pointer_id: i32,
+    base: &Element,
+    client: (i32, i32),
+) {
+    let rect = base.get_bounding_client_rect();
+    let center = (
+        rect.left() + rect.width() / 2.0,
+        rect.top() + rect.height() / 2.0,
+    );
+    let radius = rect.width().min(rect.height()) / 2.0;
+    let dx = f64::from(client.0) - center.0;
+    let dy = f64::from(client.1) - center.1;
+    let limit = radius * 0.55;
+    let len = dx.hypot(dy);
+    knob.set(if len > limit && len > 0.0 {
+        (dx / len * limit, dy / len * limit)
+    } else {
+        (dx, dy)
+    });
+    let mut state = stick.get_untracked();
+    if let Some(dir) = state.moved(pointer_id, dx, dy, radius) {
+        stick.set(state);
+        game.maybe_update(|g| g.turn(dir));
+    }
+}
+
+/// Whether the focused control owns this key press. Typing fields own every
+/// key; the speed slider owns only its navigation keys, so the mode, sound
+/// and restart shortcuts still work while it has focus.
+fn target_owns_key(target: Option<web_sys::EventTarget>, key: &str) -> bool {
+    let Some(element) = target.and_then(|t| t.dyn_into::<Element>().ok()) else {
+        return false;
+    };
+    const TYPING: &str = "textarea, select, [contenteditable]:not([contenteditable=\"false\"])";
+    if element.closest(TYPING).ok().flatten().is_some() {
+        return true;
+    }
+    let Some(input) = element.closest("input").ok().flatten() else {
+        return false;
+    };
+    let kind = input.get_attribute("type").unwrap_or_default();
+    if kind.eq_ignore_ascii_case("range") {
+        matches!(
+            key,
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp"
+                | "PageDown"
+        )
+    } else {
+        true
+    }
+}
+
+/// Whether a keyboard event target is a button: those activate from Space
+/// by themselves, so the game must not also act on the same keypress.
+fn is_button_target(target: Option<web_sys::EventTarget>) -> bool {
+    target
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .is_some_and(|el| el.tag_name() == "BUTTON")
+}
+
+/// D-pad press: steer on pointer *down* instead of waiting for the click,
+/// which only fires after the finger lifts - that wait is what made the pad
+/// feel slow. Non-primary buttons are ignored.
+fn pad_press(ev: PointerEvent, turn: impl Fn(Dir), dir: Dir) {
+    if ev.button() == 0 {
+        turn(dir);
+    }
+}
+
+/// D-pad click: pointer clicks were already handled on pointerdown, so only
+/// keyboard/assistive activation (which reports `detail == 0`) acts here.
+fn pad_activate(from_keyboard: bool, turn: impl Fn(Dir), dir: Dir) {
+    if from_keyboard {
+        turn(dir);
+    }
 }
 
 /// A sound to play, classified from a tick's step events.
@@ -1345,6 +1949,182 @@ mod tests {
         assert_eq!(swipe_dir((0, 0), (30, 29)), Some(Dir::Right));
         assert_eq!(swipe_dir((0, 0), (29, 30)), Some(Dir::Down));
         assert_eq!(swipe_dir((0, 0), (24, 24)), Some(Dir::Down));
+        // Ties go vertical in both directions; exact-threshold and
+        // one-axis-at-threshold cases are pinned too.
+        assert_eq!(swipe_dir((0, 0), (-24, -24)), Some(Dir::Up));
+        assert_eq!(swipe_dir((0, 0), (0, 24)), Some(Dir::Down));
+        assert_eq!(swipe_dir((0, 0), (23, 24)), Some(Dir::Down));
+        assert_eq!(swipe_dir((0, 0), (-24, 23)), Some(Dir::Left));
+        assert_eq!(MIN_SWIPE_PX, 24);
+    }
+
+    #[test]
+    fn initial_pad_mode_prefers_the_stored_choice() {
+        assert_eq!(initial_pad_mode(None, true), PadMode::Dpad);
+        assert_eq!(initial_pad_mode(None, false), PadMode::Off);
+        // An explicit choice beats the device default in either direction.
+        assert_eq!(initial_pad_mode(Some("off"), true), PadMode::Off);
+        assert_eq!(initial_pad_mode(Some("stick"), false), PadMode::Stick);
+        // Unknown stored values degrade to Off rather than panicking.
+        assert_eq!(initial_pad_mode(Some("junk"), true), PadMode::Off);
+    }
+
+    #[test]
+    fn pad_mode_names_round_trip_and_unknown_is_off() {
+        for mode in PadMode::ALL {
+            assert_eq!(PadMode::from_name(mode.as_str()), mode);
+        }
+        assert_eq!(PadMode::from_name(""), PadMode::Off);
+        assert_eq!(PadMode::from_name("STICK"), PadMode::Off);
+        assert_eq!(PadMode::default(), PadMode::Off);
+    }
+
+    #[test]
+    fn stick_dir_has_a_dead_zone_and_prefers_the_dominant_axis() {
+        assert_eq!(stick_dir(5.0, -5.0, 100.0), None);
+        assert_eq!(stick_dir(0.0, 0.0, 100.0), None);
+        assert_eq!(stick_dir(40.0, 0.0, 100.0), Some(Dir::Right));
+        assert_eq!(stick_dir(-40.0, -10.0, 100.0), Some(Dir::Left));
+        assert_eq!(stick_dir(10.0, -40.0, 100.0), Some(Dir::Up));
+        assert_eq!(stick_dir(0.0, 40.0, 100.0), Some(Dir::Down));
+        // A 45° tie goes vertical, like swipes.
+        assert_eq!(stick_dir(40.0, 40.0, 100.0), Some(Dir::Down));
+        // The dead zone scales with the pad.
+        assert_eq!(stick_dir(20.0, 0.0, 40.0), Some(Dir::Right));
+        assert_eq!(stick_dir(10.0, 0.0, 40.0), None);
+    }
+
+    #[test]
+    fn joystick_emits_only_on_direction_change_and_resets_on_end() {
+        let mut stick = Joystick::default();
+        assert!(stick.start(1));
+        assert!(!stick.start(2)); // a second finger is ignored
+        assert_eq!(stick.moved(1, 50.0, 0.0, 100.0), Some(Dir::Right));
+        assert_eq!(stick.moved(1, 60.0, 5.0, 100.0), None); // same direction
+        assert_eq!(stick.moved(1, 5.0, 0.0, 100.0), None); // dead zone
+        assert_eq!(stick.moved(1, 0.0, -50.0, 100.0), Some(Dir::Up));
+        assert_eq!(stick.moved(2, 0.0, 50.0, 100.0), None); // foreign pointer
+        stick.end(2); // foreign pointer cannot end it
+        assert_eq!(stick.moved(1, 0.0, 50.0, 100.0), Some(Dir::Down));
+        stick.end(1);
+        assert_eq!(stick.moved(1, 0.0, -50.0, 100.0), None); // ended
+        assert!(stick.start(3));
+        assert_eq!(stick.moved(3, 0.0, -50.0, 100.0), Some(Dir::Up)); // fresh state
+    }
+
+    #[test]
+    fn status_announcements_cover_every_state() {
+        assert_eq!(
+            status_announcement(Status::Ready, false, false, 0),
+            "Ready to play"
+        );
+        assert_eq!(
+            status_announcement(Status::Playing, false, false, 0),
+            "Playing"
+        );
+        assert_eq!(
+            status_announcement(Status::Paused, false, false, 42),
+            "Paused. Score 42."
+        );
+        assert_eq!(
+            status_announcement(Status::GameOver, true, false, 99),
+            "You win! Final score 99."
+        );
+        // A manually saved Zen round reads like the overlay's "Saved".
+        assert_eq!(
+            status_announcement(Status::GameOver, false, true, 12),
+            "Round saved. Final score 12."
+        );
+        assert_eq!(
+            status_announcement(Status::GameOver, false, false, 7),
+            "Game over. Final score 7."
+        );
+    }
+
+    #[test]
+    fn swipe_track_ignores_second_pointer_and_short_jitters() {
+        let mut track = SwipeTrack::default();
+        assert!(track.start(1, (0, 0)));
+        // A second finger cannot hijack the gesture.
+        assert!(!track.start(2, (50, 50)));
+        // Nor can it move or end it...
+        assert_eq!(track.moved(2, (100, 100)), None);
+        assert_eq!(track.end(2, (100, 100)), None);
+        // ...and the first gesture is still alive.
+        assert_eq!(track.moved(1, (30, 0)), Some(Dir::Right));
+        assert_eq!(track.end(1, (30, 30)), Some(Dir::Down));
+    }
+
+    #[test]
+    fn swipe_track_short_legs_do_not_re_anchor() {
+        let mut track = SwipeTrack::default();
+        track.start(1, (0, 0));
+        assert_eq!(track.moved(1, (23, 0)), None);
+        // 25px from the original anchor (only 2 from the jitter point), so
+        // this only fires if the jitter wrongly moved the anchor.
+        assert_eq!(track.moved(1, (25, 0)), Some(Dir::Right));
+    }
+
+    #[test]
+    fn swipe_track_fires_once_per_leg_and_reanchors() {
+        let mut track = SwipeTrack::default();
+        track.start(1, (0, 0));
+        assert_eq!(track.moved(1, (30, 0)), Some(Dir::Right));
+        // Re-anchored at (30, 0): neither the same point nor a short
+        // follow-up fires again.
+        assert_eq!(track.moved(1, (30, 0)), None);
+        assert_eq!(track.moved(1, (30, 20)), None);
+        assert_eq!(track.moved(1, (30, -24)), Some(Dir::Up));
+    }
+
+    #[test]
+    fn swipe_track_chains_turns_within_one_drag() {
+        let mut track = SwipeTrack::default();
+        track.start(1, (100, 100));
+        assert_eq!(track.moved(1, (140, 100)), Some(Dir::Right));
+        assert_eq!(track.moved(1, (140, 60)), Some(Dir::Up));
+        // A reversal of the last turn is still reported here; the game's
+        // turn queue is what rejects it.
+        assert_eq!(track.moved(1, (100, 60)), Some(Dir::Left));
+        assert_eq!(track.moved(1, (100, 100)), Some(Dir::Down));
+    }
+
+    #[test]
+    fn swipe_track_end_fires_the_final_leg_once_then_stops() {
+        let mut track = SwipeTrack::default();
+        track.start(1, (0, 0));
+        assert_eq!(track.end(1, (0, 30)), Some(Dir::Down));
+        assert_eq!(track.end(1, (0, 60)), None);
+        assert_eq!(track.moved(1, (30, 60)), None);
+
+        track.start(3, (0, 0));
+        track.cancel();
+        assert_eq!(track.moved(3, (30, 0)), None);
+        assert_eq!(track.end(3, (30, 0)), None);
+
+        // A short lift yields nothing but still stops tracking.
+        assert!(track.start(4, (0, 0)));
+        assert_eq!(track.end(4, (10, 0)), None);
+        assert_eq!(track.moved(4, (30, 0)), None);
+        // After that, a new gesture is accepted.
+        assert!(track.start(5, (0, 0)));
+        assert_eq!(track.moved(5, (0, -30)), Some(Dir::Up));
+    }
+
+    #[test]
+    fn a_swipe_chain_cannot_reverse_the_snake() {
+        let mut g = Game::with_config(GameConfig::default(), 1);
+        g.status = Status::Playing;
+        let mut track = SwipeTrack::default();
+        track.start(1, (0, 0));
+        // One drag: right, then immediately back left.
+        for to in [(30, 0), (0, 0)] {
+            if let Some(dir) = track.moved(1, to) {
+                g.turn(dir);
+            }
+        }
+        g.step();
+        assert_eq!(g.dir, Dir::Right);
     }
 
     #[test]

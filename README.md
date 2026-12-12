@@ -20,9 +20,18 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
   walls still kill), Chili (+3 speed levels before the level-10 clamp) —
   collect before they expire
 - Keyboard (arrows / WASD, `1`–`4` for mode, `M` for sound), swipe steering
-  on the board, and an on-screen touch D-pad
-- Start, pause/resume, restart, and game-over / win overlays; the round also
-  pauses automatically when the tab loses focus
+  on the board (pointer events, so touch, pen and mouse all work), and
+  on-screen touch controls — a D-pad or a drag joystick, or off (the D-pad is
+  shown by default when the primary pointer is coarse, typically a
+  touchscreen; the choice is remembered)
+- Start, pause/resume, restart, and game-over / win overlays, plus Pause and
+  Restart buttons next to the board (below it in portrait, beside it in the
+  landscape split view); the round also pauses automatically when the tab
+  loses focus or the window is hidden
+- Mobile-first responsive layout: the board stays square and centred, sized
+  to the viewport (`dvh`-aware so the address bar cannot hide it), with
+  `env(safe-area-inset-*)` padding for notches and gesture bars, a compact
+  landscape split view, and 44px+ touch targets throughout
 - Score, plus a per-mode top-5 leaderboard persisted in `localStorage`
   (recorded when a round ends — in Zen, a non-zero score is recorded on a
   full-board win or when you choose "Save score & finish"; a zero-point
@@ -49,8 +58,8 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
   retains only Midnight first-paint `:root` defaults)
 - Speed slider (1 = slowest, 10 = fastest), applied live, with a gentle ramp
   (+1 level per five normal foods, up to +3, capped at speed 10) as you eat;
-  the chosen speed, mode, board size, theme and mute setting are remembered
-  between visits
+  the chosen speed, mode, board size, theme, mute setting and on-screen
+  control choice are remembered between visits
 - Combo chains: eat again within 60 ticks to multiply points (up to ×5), and
   a golden bonus food worth 50 points before the multiplier (up to 250)
   appears after every fifth normal food if none is currently active — grab it
@@ -93,8 +102,13 @@ rewrites `index.html`; for a subpath, build with `--public-url /subpath/`.
 | Daily button  | Today's seeded challenge   |
 | Board buttons | Board size (15×15 – 30×30) |
 | Save score & finish (Zen, while playing) | Record a non-zero score and finish the round |
-| Swipe         | Turn (touch / pointer)     |
-| D-pad buttons | Turn (touch devices)       |
+| Swipe         | Turn (touch / pen / mouse drag on the board) |
+| D-pad buttons | Turn (steers on touch-down, not on release) |
+| Joystick      | Drag inside the ring to steer (alternative to the D-pad) |
+| D-pad / Stick / Off | Choose the on-screen steering aid, or hide it (remembered) |
+| Pause / Resume | Pause or resume a round in progress (Space does this too, and also starts or replays) |
+| Restart       | Restart the round (same as R) |
+| D-pad         | Show or hide the on-screen direction pad (remembered) |
 
 Turns are queued (up to two) so two quick presses work, and a 180° reversal is
 ignored. Eating food grows the snake and scores a base 10 points — chained
