@@ -75,6 +75,47 @@ impl PadMode {
     }
 }
 
+/// Shared button styling minus the sizing/spacing/motion a few controls
+/// override (was part of the global `button` rule). Deliberately free of
+/// padding/min-height/font utilities: Tailwind orders same-property
+/// utilities in the stylesheet, so a restated size in a `btn()` extra
+/// would silently lose. Controls with different sizing use `btn_bare`.
+const BTN_CORE: &str = "cursor-pointer touch-manipulation border border-line bg-panel text-ink [-webkit-tap-highlight-color:transparent] hover:border-accent disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/// Pressed-state styling for toggle buttons (`aria-pressed="true"`).
+const TOGGLE: &str =
+    "aria-pressed:border-accent aria-pressed:font-semibold aria-pressed:text-accent";
+
+/// D-pad button extras (sizing/spacing/press differ from the defaults).
+const DPAD_BTN: &str = "min-h-0 rounded-[14px] p-0 text-[1.2rem] leading-none touch-manipulation active:scale-[0.94] active:border-accent active:text-accent motion-reduce:active:scale-100";
+
+/// Board box: square, sized by the viewport (`svh` keeps the canvas stable
+/// while the mobile address bar animates), capped on desktop, and taking the
+/// height in the landscape split view.
+const BOARD: &str = "relative aspect-square w-[min(100%,480px,max(240px,calc(100svh_-_23rem)))] handheld-landscape:w-[min(52vw,440px,max(200px,calc(100svh_-_6rem)))] motion-reduce:animate-none";
+
+/// Side-panel card (leaderboard, achievements, stats).
+const PANEL: &str = "w-full max-w-[480px] rounded-xl border border-line bg-panel px-4 py-3";
+
+/// Uppercase heading inside a panel.
+const PANEL_TITLE: &str =
+    "mt-0 mb-2 text-[0.85rem] font-bold tracking-[0.06em] uppercase text-muted";
+
+/// Default button: core + standard sizing/spacing/press motion + extras.
+/// The extra classes are literals at the call site (or in a const above),
+/// so Tailwind's scanner still sees them.
+fn btn(extra: &str) -> String {
+    format!(
+        "min-h-11 rounded-[10px] px-[1.2rem] py-[0.6rem] active:translate-y-px motion-reduce:active:translate-y-0 {BTN_CORE} {extra}"
+    )
+}
+
+/// Core-only button for controls that set their own sizing/spacing/motion
+/// (pad selector, D-pad) - see `BTN_CORE`.
+fn btn_bare(extra: &str) -> String {
+    format!("{BTN_CORE} {extra}")
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     migrate_legacy_best();
@@ -157,6 +198,12 @@ pub fn App() -> impl IntoView {
     let status_text = Memo::new(move |_| {
         game.with(|g| status_announcement(g.status, g.is_won(), g.mode == Mode::Zen, g.score))
     });
+    // Zen "Save score & finish" visibility: memoised so the button class
+    // only recomputes when the bool flips, not on every game tick.
+    let zen_save_visible =
+        Memo::new(move |_| game.with(|g| g.mode == Mode::Zen && g.status == Status::Playing));
+    let zen_save_on = btn("block");
+    let zen_save_off = btn("hidden");
 
     // Repaint whenever the game state changes (or the theme does), sliding
     // the snake between ticks while playing; also kick the animation loop
@@ -393,12 +440,12 @@ pub fn App() -> impl IntoView {
     let swipe_lost = Rc::clone(&swipe);
 
     view! {
-        <main class="app">
-            <header class="hud">
-                <h1>"Snakers"</h1>
-                <div class="scores">
-                    <span class="score" aria-live="polite">"Score " {move || game.get().score}</span>
-                    <span class="best">
+        <main class="flex w-full max-w-[560px] flex-col items-center gap-[clamp(0.5rem,1.5vmin,1rem)] pt-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-top))] pr-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-right))] pb-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-bottom))] pl-[max(clamp(0.5rem,2vmin,1.5rem),env(safe-area-inset-left))] handheld-landscape:w-[min(100%,960px)] handheld-landscape:max-w-none handheld-landscape:gap-[0.35rem] handheld-landscape:pt-[max(0.35rem,env(safe-area-inset-top))] handheld-landscape:pb-[max(0.35rem,env(safe-area-inset-bottom))]">
+            <header class="flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h1 class="m-0 text-base font-bold uppercase tracking-[0.08em] text-accent sm:text-lg md:text-xl lg:text-2xl handheld-landscape:text-base">"Snakers"</h1>
+                <div class="flex flex-wrap gap-x-[0.9rem] gap-y-[0.35rem] text-[0.8rem] text-muted tabular-nums sm:text-[0.9rem] md:text-base lg:text-lg">
+                    <span class="font-semibold text-ink" aria-live="polite">"Score " {move || game.get().score}</span>
+                    <span>
                         "Best "
                         {move || leaderboard.get().first().copied().unwrap_or(0)}
                     </span>
@@ -406,7 +453,7 @@ pub fn App() -> impl IntoView {
                         let snapshot = game.get();
                         (snapshot.combo >= 2).then(|| {
                             view! {
-                                <span class="combo">
+                                <span class="font-bold text-gold">
                                     {format!("Combo ×{}", snapshot.multiplier())}
                                 </span>
                             }
@@ -414,25 +461,31 @@ pub fn App() -> impl IntoView {
                     }}
                     {move || {
                         (game.get().slow_ticks_left > 0).then(|| {
-                            view! { <span class="fx slow">{PowerKind::SlowMo.label()}</span> }
+                            view! { <span class="font-bold text-accent">{PowerKind::SlowMo.label()}</span> }
                         })
                     }}
                     {move || {
                         (game.get().ghost_ticks_left > 0).then(|| {
-                            view! { <span class="fx ghost">{PowerKind::Ghost.label()}</span> }
+                            view! { <span class="font-bold text-ink">{PowerKind::Ghost.label()}</span> }
                         })
                     }}
                     {move || {
                         (game.get().chili_ticks_left > 0).then(|| {
-                            view! { <span class="fx chili">{PowerKind::Chili.label()}</span> }
+                            view! { <span class="font-bold text-gold">{PowerKind::Chili.label()}</span> }
                         })
                     }}
                 </div>
             </header>
 
-            <div class="play">
+            <div class="flex w-full flex-col items-center gap-[clamp(0.5rem,1.5vmin,0.9rem)] handheld-landscape:flex-row handheld-landscape:items-center handheld-landscape:justify-center handheld-landscape:gap-[clamp(0.75rem,3vw,2rem)]">
                 <section
-                    class=move || if shake.get() { "board shake" } else { "board" }
+                    class=move || {
+                        if shake.get() {
+                            format!("{BOARD} animate-shake")
+                        } else {
+                            BOARD.to_string()
+                        }
+                    }
                     on:animationend=move |_| shake.set(false)
                 >
                     // No reactive `width`/`height` attributes: they would
@@ -440,6 +493,7 @@ pub fn App() -> impl IntoView {
                     // and fight `draw`, which derives it from the CSS size.
                     <canvas
                         node_ref=canvas
+                        class="block h-full w-full cursor-grab touch-none select-none rounded-xl border border-line bg-page shadow-[0_10px_30px_rgb(0_0_0/0.35)] [-webkit-touch-callout:none] [-webkit-user-select:none] active:cursor-grabbing"
                         role="img"
                         aria-label="Snake board"
                         on:pointerdown=move |ev: PointerEvent| {
@@ -503,27 +557,27 @@ pub fn App() -> impl IntoView {
                             ),
                         };
                         Some(view! {
-                            <div class="overlay">
-                                <p class="overlay-title">{title}</p>
-                                {score.map(|s| view! { <p class="overlay-score">{format!("Score {s}")}</p> })}
+                            <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-[color-mix(in_srgb,var(--bg)_75%,transparent)] p-4 text-center">
+                                <p class="m-0 text-xl font-bold sm:text-2xl">{title}</p>
+                                {score.map(|s| view! { <p class="m-0 text-muted">{format!("Score {s}")}</p> })}
                                 {move || {
                                     new_best.get().then(|| {
-                                        view! { <p class="overlay-newbest">"New best!"</p> }
+                                        view! { <p class="m-0 font-bold text-gold">"New best!"</p> }
                                     })
                                 }}
-                                <button type="button" on:click=primary>{label}</button>
+                                <button type="button" class={btn("min-w-32 font-semibold")} on:click=primary>{label}</button>
                             </div>
                         })
                     }}
                 </section>
 
-                <div class="controls">
+                <div class="flex w-full flex-col items-center gap-[clamp(0.5rem,1.5vmin,0.9rem)] handheld-landscape:w-auto handheld-landscape:gap-[0.4rem]">
                     {move || {
                         (pad_mode.get() == PadMode::Dpad).then(|| view! {
-                            <div class="dpad" role="group" aria-label="Directional controls">
+                            <div class="grid grid-cols-[repeat(3,var(--dpad-btn))] grid-rows-[repeat(3,calc(var(--dpad-btn)*1.12))] justify-center gap-2 touch-manipulation select-none [-webkit-user-select:none] [--dpad-btn:clamp(3rem,min(13.5vw,8.5vh),3.5rem)] handheld-landscape:grid-rows-[repeat(3,var(--dpad-btn))] handheld-landscape:[--dpad-btn:clamp(2.75rem,9vh,3rem)]" role="group" aria-label="Directional controls">
                                 <button
                                     type="button"
-                                    class="dpad-up"
+                                    class={btn_bare(&format!("col-start-2 row-start-1 {DPAD_BTN}"))}
                                     aria-label="Turn up"
                                     disabled=pad_disabled
                                     on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Up)
@@ -533,7 +587,7 @@ pub fn App() -> impl IntoView {
                                 </button>
                                 <button
                                     type="button"
-                                    class="dpad-left"
+                                    class={btn_bare(&format!("col-start-1 row-start-2 {DPAD_BTN}"))}
                                     aria-label="Turn left"
                                     disabled=pad_disabled
                                     on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Left)
@@ -541,10 +595,10 @@ pub fn App() -> impl IntoView {
                                 >
                                     "◀"
                                 </button>
-                                <span class="dpad-center" aria-hidden="true">"●"</span>
+                                <span class="col-start-2 row-start-2 grid place-items-center text-[1.1rem] text-muted select-none" aria-hidden="true">"●"</span>
                                 <button
                                     type="button"
-                                    class="dpad-right"
+                                    class={btn_bare(&format!("col-start-3 row-start-2 {DPAD_BTN}"))}
                                     aria-label="Turn right"
                                     disabled=pad_disabled
                                     on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Right)
@@ -554,7 +608,7 @@ pub fn App() -> impl IntoView {
                                 </button>
                                 <button
                                     type="button"
-                                    class="dpad-down"
+                                    class={btn_bare(&format!("col-start-2 row-start-3 {DPAD_BTN}"))}
                                     aria-label="Turn down"
                                     disabled=pad_disabled
                                     on:pointerdown=move |ev: PointerEvent| pad_press(ev, turn, Dir::Down)
@@ -568,9 +622,9 @@ pub fn App() -> impl IntoView {
 
                     {move || {
                         (pad_mode.get() == PadMode::Stick).then(|| view! {
-                            <div class="joystick" role="group" aria-label="Directional joystick">
+                            <div class="grid place-items-center touch-none" role="group" aria-label="Directional joystick">
                                 <div
-                                    class="joystick-base"
+                                    class="relative aspect-square w-[clamp(8.5rem,34vw,10.5rem)] touch-none select-none rounded-full border border-line bg-[radial-gradient(circle_at_50%_38%,var(--panel),var(--bg)_72%)] shadow-[inset_0_2px_14px_rgb(0_0_0/0.45)] [-webkit-touch-callout:none] [-webkit-user-select:none]"
                                     node_ref=stick_base
                                     on:pointerdown=move |ev: PointerEvent| {
                                         if !ev.is_primary() || ev.button() != 0 {
@@ -621,7 +675,7 @@ pub fn App() -> impl IntoView {
                                     }
                                 >
                                     <div
-                                        class="joystick-knob"
+                                        class="pointer-events-none absolute top-1/2 left-1/2 aspect-square w-[44%] -mt-[22%] -ml-[22%] rounded-full bg-accent opacity-70 shadow-[0_2px_8px_rgb(0_0_0/0.4)]"
                                         aria-hidden="true"
                                         style=move || {
                                             let (x, y) = knob.get();
@@ -633,10 +687,10 @@ pub fn App() -> impl IntoView {
                         })
                     }}
 
-                    <div class="play-controls">
+                    <div class="flex w-full flex-wrap justify-center gap-2">
                         <button
                             type="button"
-                            class="play-btn"
+                            class={btn("flex-[0_1_auto] text-[0.9rem]")}
                             disabled=move || {
                                 !matches!(game.get().status, Status::Playing | Status::Paused)
                             }
@@ -646,10 +700,10 @@ pub fn App() -> impl IntoView {
                                 if game.get().status == Status::Paused { "Resume" } else { "Pause" }
                             }}
                         </button>
-                        <button type="button" class="play-btn" on:click=restart>
+                        <button type="button" class={btn("flex-[0_1_auto] text-[0.9rem]")} on:click=restart>
                             "Restart"
                         </button>
-                        <div class="pad-choice" role="group" aria-label="On-screen controls">
+                        <div class="flex gap-[0.35rem]" role="group" aria-label="On-screen controls">
                             {PadMode::ALL
                                 .iter()
                                 .copied()
@@ -657,9 +711,7 @@ pub fn App() -> impl IntoView {
                                     view! {
                                         <button
                                             type="button"
-                                            class=move || {
-                                                if pad_mode.get() == mode { "play-btn active" } else { "play-btn" }
-                                            }
+                                            class={btn_bare(&format!("min-h-11 rounded-[10px] px-[0.8rem] py-2 text-[0.85rem] active:translate-y-px motion-reduce:active:translate-y-0 {TOGGLE}"))}
                                             // A string, not a bool: bool attributes render as ""
                                             // (boolean HTML semantics), which is not a valid
                                             // aria-pressed token.
@@ -676,13 +728,13 @@ pub fn App() -> impl IntoView {
                         </div>
                     </div>
 
-                    <p class="hint">
+                    <p class="m-0 max-w-[34rem] text-center text-xs leading-[1.4] text-muted sm:text-[0.85rem] handheld-landscape:hidden">
                         "Arrows / WASD, swipe or pad to steer · Space start/pause/resume · R restart · 1–4 mode · M sound"
                     </p>
                 </div>
             </div>
 
-            <nav class="modes" aria-label="Game mode">
+            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Game mode">
                 {Mode::ALL
                     .iter()
                     .copied()
@@ -690,8 +742,8 @@ pub fn App() -> impl IntoView {
                         view! {
                             <button
                                 type="button"
-                                class=move || if game.get().mode == m { "mode-btn active" } else { "mode-btn" }
-                                aria-pressed=move || game.get().mode == m
+                                class={btn(TOGGLE)}
+                                aria-pressed=move || if game.get().mode == m { "true" } else { "false" }
                                 on:click=move |_| apply_mode(daily, game, leaderboard, m)
                             >
                                 {m.label()}
@@ -701,21 +753,19 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
                 <button
                     type="button"
-                    class=move || if daily.get().is_some() { "mode-btn active" } else { "mode-btn" }
-                    aria-pressed=move || daily.get().is_some()
+                    class={btn(TOGGLE)}
+                    aria-pressed=move || if daily.get().is_some() { "true" } else { "false" }
                     on:click=move |_| activate_daily(daily, game, leaderboard)
                 >
                     "Daily"
                 </button>
                 <button
                     type="button"
-                    class="mode-btn"
-                    style=move || {
-                        let snapshot = game.get();
-                        if snapshot.mode == Mode::Zen && snapshot.status == Status::Playing {
-                            "display:block"
+                    class=move || {
+                        if zen_save_visible.get() {
+                            zen_save_on.clone()
                         } else {
-                            "display:none"
+                            zen_save_off.clone()
                         }
                     }
                     on:click=move |_| {
@@ -735,8 +785,8 @@ pub fn App() -> impl IntoView {
                 </button>
             </nav>
 
-            <section class="leaderboard" aria-label="Top scores">
-                <h2>
+            <section class={PANEL} aria-label="Top scores">
+                <h2 class={PANEL_TITLE}>
                     {move || {
                         match daily.get() {
                             Some(date) => {
@@ -748,14 +798,14 @@ pub fn App() -> impl IntoView {
                 </h2>
                 {move || {
                     leaderboard.get().is_empty().then(|| {
-                        view! { <p class="lb-empty">"No scores yet — finish a round!"</p> }
+                        view! { <p class="m-0 text-[0.85rem] text-muted">"No scores yet — finish a round!"</p> }
                     })
                 }}
                 {move || {
                     let scores = leaderboard.get();
                     (!scores.is_empty()).then(|| {
                         view! {
-                            <ol>
+                            <ol class="m-0 list-decimal pl-[1.4rem] leading-[1.6] tabular-nums">
                                 {scores
                                     .iter()
                                     .copied()
@@ -767,8 +817,8 @@ pub fn App() -> impl IntoView {
                 }}
             </section>
 
-            <section class="achievements" aria-label="Achievements">
-                <h2>
+            <section class={PANEL} aria-label="Achievements">
+                <h2 class={PANEL_TITLE}>
                     {move || {
                         format!("Achievements · {}/{}", unlocked.get().len(), Achievement::ALL.len())
                     }}
@@ -777,9 +827,9 @@ pub fn App() -> impl IntoView {
                     latest_unlock
                         .get()
                         .and_then(|id| Achievement::by_id(&id))
-                        .map(|a| view! { <p class="ach-new">{format!("Unlocked: {}", a.title)}</p> })
+                        .map(|a| view! { <p class="mt-0 mb-2 font-bold text-gold">{format!("Unlocked: {}", a.title)}</p> })
                 }}
-                <ul>
+                <ul class="m-0 grid list-none gap-[0.35rem] p-0">
                     {Achievement::ALL
                         .iter()
                         .copied()
@@ -788,15 +838,23 @@ pub fn App() -> impl IntoView {
                                 <li
                                     class=move || {
                                         if unlocked.get().contains(&a.id.to_string()) {
-                                            "unlocked"
+                                            "flex items-baseline gap-2 text-[0.9rem]"
                                         } else {
-                                            "locked"
+                                            "flex items-baseline gap-2 text-[0.9rem] text-muted"
                                         }
                                     }
                                 >
                                     <strong>{a.title}</strong>
-                                    <span class="ach-desc">{a.description}</span>
-                                    <span class="ach-state">
+                                    <span class="text-[0.8rem] text-muted">{a.description}</span>
+                                    <span
+                                        class=move || {
+                                            if unlocked.get().contains(&a.id.to_string()) {
+                                                "ml-auto whitespace-nowrap text-[0.8rem] font-semibold text-accent"
+                                            } else {
+                                                "ml-auto whitespace-nowrap text-[0.8rem] text-muted"
+                                            }
+                                        }
+                                    >
                                         {move || {
                                             if unlocked.get().contains(&a.id.to_string()) {
                                                 "✓ Unlocked"
@@ -812,8 +870,8 @@ pub fn App() -> impl IntoView {
                 </ul>
             </section>
 
-            <section class="leaderboard stats" aria-label="Lifetime stats">
-                <h2>"Lifetime stats"</h2>
+            <section class={PANEL} aria-label="Lifetime stats">
+                <h2 class={PANEL_TITLE}>"Lifetime stats"</h2>
                 {move || {
                     let s = lifetime_stats.get();
                     let win_rate = if s.finished == 0 {
@@ -822,21 +880,22 @@ pub fn App() -> impl IntoView {
                         format!("{:.0}%", 100.0 * f64::from(s.wins) / f64::from(s.finished))
                     };
                     view! {
-                        <dl>
-                            <div><dt>"Rounds finished"</dt><dd>{s.finished}</dd></div>
-                            <div><dt>"Wins"</dt><dd>{format!("{} ({win_rate})", s.wins)}</dd></div>
-                            <div><dt>"Foods eaten"</dt><dd>{s.total_foods}</dd></div>
-                            <div><dt>"Golden eaten"</dt><dd>{s.total_golden}</dd></div>
-                            <div><dt>"Best multiplier"</dt><dd>{format!("×{}", s.best_multiplier)}</dd></div>
+                        <dl class="m-0 grid gap-[0.35rem] tabular-nums">
+                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Rounds finished"</dt><dd class="ml-auto font-semibold">{s.finished}</dd></div>
+                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Wins"</dt><dd class="ml-auto font-semibold">{format!("{} ({win_rate})", s.wins)}</dd></div>
+                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Foods eaten"</dt><dd class="ml-auto font-semibold">{s.total_foods}</dd></div>
+                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Golden eaten"</dt><dd class="ml-auto font-semibold">{s.total_golden}</dd></div>
+                            <div class="flex items-baseline gap-2"><dt class="text-[0.9rem] text-muted">"Best multiplier"</dt><dd class="ml-auto font-semibold">{format!("×{}", s.best_multiplier)}</dd></div>
                         </dl>
                     }
                 }}
             </section>
 
-            <label class="speed">
+            <label class="flex w-full max-w-[480px] items-center gap-3 text-[0.85rem] text-muted">
                 "Speed"
                 <input
                     type="range"
+                    class="min-h-11 flex-1 accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     min=MIN_SPEED.to_string()
                     max=MAX_SPEED.to_string()
                     step="1"
@@ -858,10 +917,10 @@ pub fn App() -> impl IntoView {
                         }
                     }
                 />
-                <span class="speed-value">{move || game.get().base_speed}</span>
+                <span class="min-w-[2ch] text-right tabular-nums text-ink">{move || game.get().base_speed}</span>
             </label>
 
-            <nav class="modes" aria-label="Board size">
+            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Board size">
                 {BOARD_SIZES
                     .iter()
                     .copied()
@@ -869,14 +928,8 @@ pub fn App() -> impl IntoView {
                         view! {
                             <button
                                 type="button"
-                                class=move || {
-                                    if game.get().cols == size {
-                                        "mode-btn active"
-                                    } else {
-                                        "mode-btn"
-                                    }
-                                }
-                                aria-pressed=move || game.get().cols == size
+                                class={btn(TOGGLE)}
+                                aria-pressed=move || if game.get().cols == size { "true" } else { "false" }
                                 on:click=move |_| {
                                     apply_board_size(daily, game, leaderboard, size)
                                 }
@@ -888,7 +941,7 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
             </nav>
 
-            <nav class="themes" aria-label="Theme and sound">
+            <nav class="flex w-full max-w-[480px] flex-wrap justify-center gap-2" aria-label="Theme and sound">
                 {Theme::ALL
                     .iter()
                     .copied()
@@ -896,8 +949,8 @@ pub fn App() -> impl IntoView {
                         view! {
                             <button
                                 type="button"
-                                class=move || if theme.get() == t { "theme-btn active" } else { "theme-btn" }
-                                aria-pressed=move || theme.get() == t
+                                class={btn(TOGGLE)}
+                                aria-pressed=move || if theme.get() == t { "true" } else { "false" }
                                 on:click=move |_| select_theme(theme, t)
                             >
                                 {t.label()}
@@ -907,8 +960,8 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
                 <button
                     type="button"
-                    class="theme-btn"
-                    aria-pressed=move || muted.get()
+                    class={btn("")}
+                    aria-pressed=move || if muted.get() { "true" } else { "false" }
                     on:click=move |_| toggle_muted(muted)
                 >
                     {move || if muted.get() { "Sound: off" } else { "Sound: on" }}
@@ -1091,7 +1144,7 @@ fn toggle_muted(muted: RwSignal<bool>) {
 /// Point the page CSS at `theme` by writing its palette as custom
 /// properties on the root element — the single source of truth, so page
 /// and canvas colours cannot drift. (The `:root` defaults in
-/// `style/main.css` are Midnight, for first paint before this runs.)
+/// `style/tailwind.css` are Midnight, for first paint before this runs.)
 fn apply_theme(theme: Theme) {
     let Some(element) = web_sys::window()
         .and_then(|w| w.document())

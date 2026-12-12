@@ -29,7 +29,8 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
   landscape split view); the round also pauses automatically when the tab
   loses focus or the window is hidden
 - Mobile-first responsive layout: the board stays square and centred, sized
-  to the viewport (`dvh`-aware so the address bar cannot hide it), with
+  to the viewport (the board uses `svh` so the collapsing address bar
+  cannot resize or hide it; the page body itself is `min-h-dvh`), with
   `env(safe-area-inset-*)` padding for notches and gesture bars, a compact
   landscape split view, and 44px+ touch targets throughout
 - Score, plus a per-mode top-5 leaderboard persisted in `localStorage`
@@ -54,8 +55,10 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
   with a persisted mute toggle, and five colour themes (Midnight, Ocean,
   Forest, Sunset, and Contrast — a blue/orange pairing for red-green colour
   deficiency) applied to both the page and the canvas from `draw::Palette`
-  (`apply_theme` writes the page CSS variables from it; the stylesheet
-  retains only Midnight first-paint `:root` defaults)
+  (`apply_theme` writes the page CSS variables from it; `style/tailwind.css`
+  retains only the Midnight first-paint `:root` colour defaults, plus the
+  `@theme inline` bridge from those runtime variables to Tailwind tokens,
+  the shake keyframes, and the `handheld-landscape` variant)
 - Speed slider (1 = slowest, 10 = fastest), applied live, with a gentle ramp
   (+1 level per five normal foods, up to +3, capped at speed 10) as you eat;
   the chosen speed, mode, board size, theme, mute setting and on-screen
@@ -70,7 +73,9 @@ wasm bundle plus a stylesheet, so it deploys to any static host.
 ## Requirements
 
 - Rust with the `wasm32-unknown-unknown` target
-- Trunk
+- Trunk (it downloads the pinned Tailwind CSS CLI for the stylesheet build;
+  verify `~/.cache/trunk/tailwindcss-<version>/tailwindcss` against the
+  release SHA-256 if you want supply-chain assurance)
 - A `wasm-bindgen` CLI matching the `wasm-bindgen` crate in `Cargo.lock`
   (Trunk refuses to build on a mismatch)
 
@@ -134,7 +139,8 @@ src/
   settings.rs      localStorage persistence + pure recording/parsing logic
   achievements.rs  lifetime stats + unlock rules (pure)
   draw.rs          canvas painting from a game snapshot
-style/main.css
+style/tailwind.css  Tailwind v4 entry: @source, theme tokens, Midnight
+                    `:root` defaults, shake keyframes, `handheld-landscape` variant
 index.html  Trunk shell
 ```
 

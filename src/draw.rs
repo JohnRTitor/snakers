@@ -11,7 +11,7 @@ use {
 /// the app writes the page's CSS custom properties from [`Theme::palette`]
 /// on the root element, so the CSS variables written by `apply_theme` can
 /// never drift from the canvas colours. (The plain `:root` defaults in
-/// `style/main.css` are Midnight, for first paint.)
+/// `style/tailwind.css` are Midnight, for first paint.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
@@ -578,12 +578,20 @@ mod tests {
         }
     }
 
+    /// Whitespace-stripped CSS, so source-contract assertions survive
+    /// reformatting of the stylesheet.
+    fn squash(css: &str) -> String {
+        css.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
     #[test]
     fn css_defaults_are_midnight_and_themes_are_single_sourced() {
         // Palettes are the single source of truth (the app writes CSS vars
-        // from them at runtime); the stylesheet only carries the Midnight
-        // first-paint defaults and no per-theme selectors.
-        let css = include_str!("../style/main.css");
+        // from them at runtime); `style/tailwind.css` carries only the
+        // Midnight first-paint `:root` colour defaults (plus the
+        // `@theme inline` bridge, keyframes and variant) and no per-theme
+        // selectors.
+        let css = include_str!("../style/tailwind.css");
         let midnight = Theme::Midnight.palette();
         for colour in [
             midnight.bg,
@@ -614,19 +622,70 @@ mod tests {
             "--bg:#0b1220;--panel:#16233d;--fg:#e8eef7;--muted:#9db4d4;\
              --green:#38bdf8;--golden:#facc15;--border:#2b3f63"
         );
-        // The stylesheet's :root assignments themselves are pinned.
-        let css = include_str!("../style/main.css");
+        // The stylesheet's :root assignments themselves are pinned
+        // (whitespace-normalised, so reformatting the source is safe).
+        let css = squash(include_str!("../style/tailwind.css"));
         for assignment in [
-            "--bg: #0f172a;",
-            "--panel: #1e293b;",
-            "--fg: #e2e8f0;",
-            "--muted: #94a3b8;",
-            "--green: #22c55e;",
-            "--golden: #fbbf24;",
-            "--border: #334155;",
+            "--bg:#0f172a;",
+            "--panel:#1e293b;",
+            "--fg:#e2e8f0;",
+            "--muted:#94a3b8;",
+            "--green:#22c55e;",
+            "--golden:#fbbf24;",
+            "--border:#334155;",
         ] {
             assert!(css.contains(assignment), "missing {assignment}");
         }
+    }
+
+    #[test]
+    fn tailwind_entry_bridges_tokens_to_the_runtime_theme_vars() {
+        // The generated page colours come from `@theme inline` tokens mapped
+        // onto the runtime vars `Palette::css_vars` writes; pin the join,
+        // the entry wiring, and the Trunk asset link so a scanner miss
+        // cannot ship an unstyled page. (scripts/check-dist-css.py asserts
+        // the same sentinels in the generated CSS in CI.)
+        let css = squash(include_str!("../style/tailwind.css"));
+        let vars = Theme::Midnight.palette().css_vars();
+        for (token, var) in [
+            ("--color-page", "--bg"),
+            ("--color-panel", "--panel"),
+            ("--color-ink", "--fg"),
+            ("--color-muted", "--muted"),
+            ("--color-accent", "--green"),
+            ("--color-gold", "--golden"),
+            ("--color-line", "--border"),
+        ] {
+            let mapping = format!("{token}:var({var});");
+            assert!(css.contains(&mapping), "missing theme bridge {mapping}");
+            assert!(vars.contains(var), "{var} missing from css_vars()");
+        }
+        for needle in [
+            "@import\"tailwindcss\"source(none);",
+            "@source\"../src/**/*.rs\";",
+            "@source\"../index.html\";",
+            "@themeinline",
+            "--animate-shake:snaker-shake0.4s;",
+            "@keyframessnaker-shake",
+            "@custom-varianthandheld-landscape",
+            "(orientation:landscape)",
+            "max-height:820px",
+            "pointer:coarse",
+        ] {
+            assert!(
+                css.contains(needle),
+                "missing {needle} in style/tailwind.css"
+            );
+        }
+        let html = include_str!("../index.html");
+        assert!(
+            html.contains("rel=\"tailwind-css\""),
+            "Trunk tailwind asset link missing from index.html"
+        );
+        assert!(
+            html.contains("href=\"style/tailwind.css\""),
+            "tailwind entry href missing from index.html"
+        );
     }
 
     #[test]

@@ -1,6 +1,12 @@
 [build]
 target = "index.html"
 dist = "dist"
+# Minify on release builds (Tailwind CLI --minify for the stylesheet).
+minify = "on_release"
+
+[tools]
+# Pinned so local and CI builds use the same standalone Tailwind CLI.
+tailwindcss = "4.3.5"
 
 [serve]
 addresses = ["127.0.0.1"]

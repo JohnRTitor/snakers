@@ -1,0 +1,64 @@
+@import "tailwindcss" source(none);
+
+/* Explicit sources (auto-detection off): utility candidates are harvested
+   only from the Rust markup and the shell HTML. Tailwind scans raw text,
+   so anything in these files that looks like an arbitrary value ships in
+   the CSS - never put secrets in src/ comments or strings. */
+@source "../src/**/*.rs";
+@source "../index.html";
+
+/* The :root values below are Midnight (first paint). Other themes are
+   applied at runtime from the Rust palettes in src/draw.rs, which are the
+   single source of truth - do not re-add per-theme blocks here. */
+:root {
+  --bg: #0f172a;
+  --panel: #1e293b;
+  --fg: #e2e8f0;
+  --muted: #94a3b8;
+  --green: #22c55e;
+  --golden: #fbbf24;
+  --border: #334155;
+}
+
+/* Page colours resolve through the runtime custom properties above, so
+   every theme works without rebuilding the CSS. Token chain:
+   page <- --bg <- Palette.bg, panel <- --panel <- Palette.grid,
+   ink <- --fg <- Palette.fg, muted <- --muted <- Palette.muted,
+   accent <- --green <- Palette.snake, gold <- --golden <- Palette.golden,
+   line <- --border <- Palette.border. */
+@theme inline {
+  --color-page: var(--bg);
+  --color-panel: var(--panel);
+  --color-ink: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--green);
+  --color-gold: var(--golden);
+  --color-line: var(--border);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --animate-shake: snaker-shake 0.4s;
+
+  @keyframes snaker-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20% {
+      transform: translateX(-6px);
+    }
+    40% {
+      transform: translateX(5px);
+    }
+    60% {
+      transform: translateX(-3px);
+    }
+    80% {
+      transform: translateX(2px);
+    }
+  }
+}
+
+/* A phone (or small tablet) on its side. Scoped to coarse pointers so a
+   short desktop window keeps the centred column. */
+@custom-variant handheld-landscape (@media (orientation: landscape) and (max-height: 820px) and (pointer: coarse));
