@@ -8,38 +8,17 @@
   --border: #334155;
 }
 
-/* Page colours per theme; mirrors the canvas palettes in src/draw.rs. */
-:root[data-theme="ocean"] {
-  --bg: #082f3a;
-  --panel: #0e3a47;
-  --fg: #e0f2f7;
-  --muted: #8fb8c4;
-  --green: #2dd4bf;
-  --border: #155e6b;
-}
-
-:root[data-theme="forest"] {
-  --bg: #14210f;
-  --panel: #1e3315;
-  --fg: #e8f0dc;
-  --muted: #a3b18a;
-  --green: #84cc16;
-  --golden: #facc15;
-  --border: #365314;
-}
-
-:root[data-theme="sunset"] {
-  --bg: #2b1020;
-  --panel: #3d1629;
-  --fg: #ffe4e6;
-  --muted: #c48aa0;
-  --green: #f472b6;
-  --golden: #fde047;
-  --border: #5b2333;
-}
+/* The :root values above are Midnight (first paint). Other themes are
+   applied at runtime from the Rust palettes in src/draw.rs, which are the
+   single source of truth — do not re-add per-theme blocks here. */
 
 * {
   box-sizing: border-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
 }
 
 body {
@@ -91,6 +70,22 @@ body {
 .scores .combo {
   color: var(--golden);
   font-weight: 700;
+}
+
+.scores .fx {
+  font-weight: 700;
+}
+
+.scores .fx.slow {
+  color: var(--green);
+}
+
+.scores .fx.ghost {
+  color: var(--fg);
+}
+
+.scores .fx.chili {
+  color: var(--golden);
 }
 
 .board {
@@ -204,6 +199,29 @@ button:active {
   font-size: 0.85rem;
 }
 
+.stats dl {
+  margin: 0;
+  display: grid;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats dl div {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.stats dt {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.stats dd {
+  margin: 0 0 0 auto;
+  font-weight: 600;
+}
+
 .themes {
   display: flex;
   flex-wrap: wrap;
@@ -211,6 +229,94 @@ button:active {
   justify-content: center;
   width: 100%;
   max-width: 480px;
+}
+
+.achievements {
+  width: 100%;
+  max-width: 480px;
+  padding: 0.75rem 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.achievements h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.achievements .ach-new {
+  margin: 0 0 0.5rem;
+  color: var(--golden);
+  font-weight: 700;
+}
+
+.achievements ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.achievements li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.achievements li.locked {
+  color: var(--muted);
+}
+
+.achievements .ach-desc {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.achievements .ach-state {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.achievements li.unlocked .ach-state {
+  color: var(--green);
+  font-weight: 600;
+}
+
+@keyframes snaker-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+.board.shake {
+  animation: snaker-shake 0.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board.shake {
+    animation: none;
+  }
 }
 
 .speed {
